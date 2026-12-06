@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Kerala Venues: bars, toddy shops &amp; BEVCO runs, with live chat</title>
 <meta name="description" content="Find bars, pubs, toddy shops, BEVCO and Premium BEVCO outlets and cafes across Kerala, with ratings, hours and a live chat for every place. Information only, no sales.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=DM+Sans:wght@400;500;700&family=Noto+Sans+Malayalam:wght@400;700&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Instrument+Sans:wght@400;500;600;700&family=Noto+Sans+Malayalam:wght@400;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
 <link rel="stylesheet" href="/styles.css">
 </head>
@@ -28,7 +29,7 @@
           <option value="5">5 km</option><option value="10">10 km</option><option value="15" selected>15 km</option><option value="20">20 km</option>
         </select>
       </label>
-      <button id="locate" class="location-button pop" type="button">Use my location</button>
+      <button id="locate" class="location-button" type="button">Use my location</button>
       <p class="location-status" id="location-status" aria-live="polite">Checking your location…</p>
     </div>
     <nav class="chips" id="chips" aria-label="Filter venues"></nav>
@@ -36,9 +37,9 @@
 
   <main class="layout" id="home">
     <aside class="panel" id="panel" aria-label="Venue list">
-      <div class="panel-head"><span id="count">Loading venues…</span><button id="widen" class="widen pop" type="button" hidden>Widen to 20 km</button></div>
+      <div class="panel-head"><span id="count">Loading venues…</span><button id="widen" class="widen" type="button" hidden>Widen to 20 km</button></div>
       <ul id="list" class="list"></ul>
-      <button id="more" class="show-more pop" type="button" hidden>Show more</button>
+      <button id="more" class="show-more" type="button" hidden>Show more</button>
     </aside>
     <section class="mapwrap" aria-label="Map">
       <div id="map"></div>
@@ -49,21 +50,22 @@
       </div>
     </section>
   </main>
+
+  <footer class="foot">Venue data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Map by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>. Ratings and hours may come from Google Places. Not affiliated with BEVCO or any venue.</footer>
 </div>
 
 <main id="venue-page" class="venue-page" hidden></main>
+<footer class="foot foot-venue">Venue data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Map by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>. Ratings and hours may come from Google Places. Not affiliated with BEVCO or any venue.</footer>
 
 <div class="gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-title">
   <div class="gate-card">
     <h2 id="gate-title">Quick check before we go</h2>
     <label class="check"><input type="checkbox" id="age"><span>I'm of legal drinking age in Kerala. No fibbing, the coconuts are watching.</span></label>
     <label class="check"><input type="checkbox" id="consent"><span>I'm cool with the privacy bits (India DPDP Act). Ask us to delete my data any time.</span></label>
-    <button class="go pop" id="go" type="button" disabled>Tick both to go</button>
+    <button class="go" id="go" type="button" disabled>Tick both to go</button>
     <p class="fine">Sip smart. Never drink and drive.</p>
   </div>
 </div>
-
-<footer class="foot">Venue data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Map by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>. Ratings and hours may come from Google Places. Not affiliated with BEVCO or any venue.</footer>
 
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="/app.js"></script>
