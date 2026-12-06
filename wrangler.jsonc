@@ -26,11 +26,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatRoom"] }],
 
-  // Public browser key for Google Maps JavaScript API. Set it in the Cloudflare
-  // dashboard after deploy and restrict it to your domain in Google Cloud Console.
-  "vars": {
-    "GOOGLE_MAPS_BROWSER_KEY": ""
-  }
+  // Set the Google Maps key as a secret in Workers & Pages → Settings → Variables and Secrets,
+  // or with `npx wrangler secret put GOOGLE_MAPS_BROWSER_KEY`.
 
   // Secret (never commit): run once per environment
   //   npx wrangler secret put SITE_SECRET

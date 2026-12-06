@@ -2,7 +2,7 @@
 
 ## Setup after deploy
 
-In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set `SITE_SECRET` as a secret and set `GOOGLE_MAPS_BROWSER_KEY` as a variable. Then run the database migration once:
+In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set both `SITE_SECRET` and `GOOGLE_MAPS_BROWSER_KEY` as secrets. You can also set the Maps key with `npx wrangler secret put GOOGLE_MAPS_BROWSER_KEY`. Then run the database migration once:
 
 ```bash
 npx wrangler d1 migrations apply kerala-venues --remote
@@ -32,8 +32,8 @@ npx wrangler secret put SITE_SECRET            # optional for deployments manage
 Google keys (create them in Google Cloud Console, with billing and a budget alert on):
 
 - **Maps JavaScript API browser key:** enable "Maps JavaScript API", restrict it by HTTP referrer to your domain
-  (for example `https://your-domain/*` and `https://kerala-venues.<subdomain>.workers.dev/*`). Set it as
-  `GOOGLE_MAPS_BROWSER_KEY` in the Cloudflare dashboard. It's public by design, so the referrer restriction is what protects it.
+  (for example `https://your-domain/*` and `https://kerala-venues.<subdomain>.workers.dev/*`). Set it as the
+  `GOOGLE_MAPS_BROWSER_KEY` secret in the Cloudflare dashboard.
 - **Places API (New) server key:** enable "Places API (New)", restrict it to that API. Used only by the ingest script on your computer.
 
 ## 2. Database
