@@ -1,0 +1,37 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "kerala-venues",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-06-01",
+
+  // Static pages from public/. Only /api/* runs the Worker code.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+
+  // SQLite database (Cloudflare D1). Cloudflare creates it on deploy.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kerala-venues",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // One Durable Object per venue runs its live chat room.
+  "durable_objects": {
+    "bindings": [{ "name": "CHAT", "class_name": "ChatRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatRoom"] }],
+
+  // Public browser key for Google Maps JavaScript API. Set it in the Cloudflare
+  // dashboard after deploy and restrict it to your domain in Google Cloud Console.
+  "vars": {
+    "GOOGLE_MAPS_BROWSER_KEY": ""
+  }
+
+  // Secret (never commit): run once per environment
+  //   npx wrangler secret put SITE_SECRET
+}

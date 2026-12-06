@@ -1,0 +1,36 @@
+name: Deploy site (Cloudflare)
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "public/**", "migrations/**", "ingest/**", "test/**", "wrangler.jsonc", "package.json", "package-lock.json", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: { group: deploy, cancel-in-progress: false }
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: package-lock.json }
+      - run: npm ci
+      - run: npm test
+      - name: Apply database migrations
+        run: npx wrangler d1 migrations apply kerala-venues --remote
+      - name: Deploy Worker and static site
+        run: npx wrangler deploy
+      - name: Health check
+        run: |
+          for i in $(seq 1 10); do
+            if curl -fsS "https://${{ vars.WORKER_HOST }}/api/health"; then echo; exit 0; fi
+            sleep 6
+          done
+          echo "Health check failed"; exit 1

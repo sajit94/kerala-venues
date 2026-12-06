@@ -1,0 +1,50 @@
+openapi: 3.0.3
+info: {title: Kerala Venues API, version: 0.1.0}
+servers: [{url: https://api.example.com/v1}]
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+paths:
+  /health: {get: {responses: {'200': {description: ok}}}}
+  /auth/login:
+    post:
+      summary: Exchange Google/Apple ID token for backend JWT (requires ageConfirmed and consent)
+      requestBody: {content: {application/json: {schema: {type: object, required: [provider, idToken, ageConfirmed, consent],
+        properties: {provider: {enum: [google, apple]}, idToken: {type: string}, ageConfirmed: {type: boolean}, consent: {type: boolean}}}}}}
+      responses: {'200': {description: "{token, user}"}}
+  /venues:
+    get:
+      summary: Search venues
+      parameters:
+        - {name: lat, in: query, schema: {type: number}}
+        - {name: lng, in: query, schema: {type: number}}
+        - {name: radius, in: query, schema: {type: integer, default: 5000}}
+        - {name: type, in: query, schema: {type: string}}
+        - {name: q, in: query, schema: {type: string}}
+        - {name: openNow, in: query, schema: {type: boolean}}
+        - {name: minRating, in: query, schema: {type: number}}
+        - {name: servesFood, in: query, schema: {type: boolean}}
+      responses: {'200': {description: list of venues}}
+  /venues/{id}:
+    get: {parameters: [{name: id, in: path, required: true, schema: {type: integer}}], responses: {'200': {description: venue}}}
+  /venues/{id}/reviews:
+    get: {responses: {'200': {description: reviews}}}
+    post: {security: [{bearer: []}], responses: {'201': {description: created}}}
+  /venues/{id}/check-in:
+    post:
+      security: [{bearer: []}]
+      requestBody: {content: {application/json: {schema: {type: object, required: [lat, lng, accuracy],
+        properties: {lat: {type: number}, lng: {type: number}, accuracy: {type: number}}}}}}
+      responses: {'200': {description: "{visited:true}"}, '403': {description: too far or poor accuracy}, '429': {description: cooldown}}
+  /uploads/photo-url:
+    post: {security: [{bearer: []}], responses: {'200': {description: pre-authenticated upload URL}}}
+  /reports:
+    post: {security: [{bearer: []}], responses: {'201': {description: created}}}
+  /blocks/{userId}:
+    put: {security: [{bearer: []}], responses: {'204': {description: blocked}}}
+  /me:
+    delete: {security: [{bearer: []}], summary: Delete account and personal data (DPDP), responses: {'204': {description: deleted}}}
+  /admin/moderation-queue:
+    get: {security: [{bearer: []}], responses: {'200': {description: open reports}}}
+  /admin/venues/{id}:
+    patch: {security: [{bearer: []}], responses: {'200': {description: updated}}}

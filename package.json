@@ -1,0 +1,20 @@
+{
+  "name": "kerala-venues-site",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 migrations apply kerala-venues --local",
+    "migrate": "wrangler d1 migrations apply kerala-venues --remote",
+    "seed:sample": "node --no-warnings ingest/seed-sample.js",
+    "ingest:osm": "node --no-warnings ingest/overpass.js",
+    "ingest:google": "node --no-warnings ingest/google.js",
+    "test": "node --no-warnings --test"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

@@ -1,0 +1,56 @@
+// Pulls Kerala venues from OpenStreetMap via the free Overpass API and writes them to D1.
+// Usage: npm run ingest:osm                        (all Kerala, production D1)
+//        npm run ingest:osm -- --local             (local dev D1)
+//        npm run ingest:osm -- --file kerala.json  (use a saved Overpass response)
+import fs from 'node:fs';
+import { execute, sql } from './d1.js';
+import { toRow } from '../src/classify.js';
+
+const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const QUERY = `[out:json][timeout:240];
+area["ISO3166-2"="IN-KL"]->.kl;
+(
+  nwr["amenity"~"^(bar|pub|cafe|biergarten)$"](area.kl);
+  nwr["shop"~"^(alcohol|wine)$"](area.kl);
+  nwr["amenity"="restaurant"]["alcohol"="yes"](area.kl);
+  nwr["name"~"toddy|kallu|shaap",i](area.kl);
+);
+out center tags;`;
+
+async function fetchOverpass() {
+  let lastErr;
+  for (const url of ENDPOINTS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        body: 'data=' + encodeURIComponent(QUERY),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'kerala-venues/0.2 (contact: you@example.com)' },
+      });
+      if (res.ok) return await res.json();
+      lastErr = new Error(`${url} -> HTTP ${res.status}`);
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+const fileArg = process.argv.indexOf('--file');
+const data = fileArg > -1 ? JSON.parse(fs.readFileSync(process.argv[fileArg + 1], 'utf8')) : await fetchOverpass();
+
+const rows = [];
+let skipped = 0;
+for (const el of data.elements || []) {
+  const r = toRow(el);
+  if (r) rows.push(r); else skipped++;
+}
+
+const statements = rows.map((r) => `INSERT INTO venues (osm_id, name, name_ml, type, lat, lng, address, district, phone, website,
+    opening_hours, serves_alcohol, amenities, source)
+  VALUES (${[r.osm_id, r.name, r.name_ml, r.type, r.lat, r.lng, r.address, r.district, r.phone, r.website,
+    r.opening_hours, r.serves_alcohol, r.amenities, r.source].map(sql).join(', ')})
+  ON CONFLICT(osm_id) DO UPDATE SET name = excluded.name, name_ml = excluded.name_ml, type = excluded.type,
+    lat = excluded.lat, lng = excluded.lng, address = excluded.address, district = excluded.district,
+    phone = excluded.phone, website = excluded.website, opening_hours = excluded.opening_hours,
+    serves_alcohol = excluded.serves_alcohol, amenities = excluded.amenities, updated_at = CURRENT_TIMESTAMP;`);
+
+const n = execute(statements);
+console.log(`Upserted ${n} venues, skipped ${skipped} (unclassified or unnamed).`);
