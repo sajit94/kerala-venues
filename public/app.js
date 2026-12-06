@@ -25,7 +25,11 @@ const LINGO = {
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const DEFAULT_CENTRE = { lat: 9.9312, lng: 76.2673, source: 'default' };
+// Kerala's extent, as [lng, lat] corners: southwest, then northeast.
+const KERALA_BOUNDS = [[74.8, 8.0], [77.7, 12.9]];
+const isInKerala = (lat, lng) => lat >= 8.0 && lat <= 12.9 && lng >= 74.8 && lng <= 77.7;
 const state = {
+  lastFit: null,
   category: 'all', q: '', radiusKm: 15, centre: { ...DEFAULT_CENTRE },
   venues: [], markers: new Map(), map: null, mapLoaded: false, centreMarker: null,
   searchId: 0, listLimit: 50, routeKey: null, activeVenueId: null, currentVenue: null,
@@ -73,8 +77,10 @@ function initMap() {
   state.map = new maplibregl.Map({
     container: 'map',
     style: 'https://tiles.openfreemap.org/styles/liberty',
-    center: [DEFAULT_CENTRE.lng, DEFAULT_CENTRE.lat],
-    zoom: 7
+    bounds: KERALA_BOUNDS,
+    fitBoundsOptions: { padding: 20 },
+    // Keep the view close to Kerala so it can't drift to another part of India.
+    maxBounds: [[73.5, 7.0], [78.5, 13.8]]
   });
   state.map.addControl(new maplibregl.NavigationControl(), 'top-right');
   state.map.on('load', () => {
@@ -169,9 +175,15 @@ function updateMap() {
     .setLngLat([state.centre.lng, state.centre.lat])
     .addTo(state.map);
 
-  const bounds = new maplibregl.LngLatBounds();
-  ring.forEach((point) => bounds.extend(point));
-  state.map.fitBounds(bounds, { padding: 48 });
+  // Only re-frame the map when the search centre or radius changes. Category and text
+  // searches keep the view the user is already looking at.
+  const fitKey = `${state.centre.lat},${state.centre.lng},${state.radiusKm}`;
+  if (fitKey !== state.lastFit) {
+    state.lastFit = fitKey;
+    const bounds = new maplibregl.LngLatBounds();
+    ring.forEach((point) => bounds.extend(point));
+    state.map.fitBounds(bounds, { padding: 48 });
+  }
 }
 
 function renderList() {
@@ -287,11 +299,14 @@ function requestLocation() {
   }
   $('#location-status').textContent = 'Finding places near you…';
   navigator.geolocation.getCurrentPosition((position) => {
-    state.centre = {
-      lat: position.coords.latitude,
-      lng: position.coords.longitude,
-      source: 'user'
-    };
+    const { latitude, longitude } = position.coords;
+    if (!isInKerala(latitude, longitude)) {
+      // Outside Kerala, the venues are not in range, so show Kochi instead.
+      setDefaultLocation();
+      $('#location-status').textContent = "You're outside Kerala. Showing places around Kochi.";
+      return;
+    }
+    state.centre = { lat: latitude, lng: longitude, source: 'user' };
     $('#location-status').textContent = `Showing places within ${state.radiusKm} km of you`;
     searchVenues();
     updateVenueDistance();
