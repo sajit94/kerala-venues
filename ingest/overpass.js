@@ -16,7 +16,7 @@ area["ISO3166-2"="IN-KL"]->.kl;
   nwr["amenity"~"^(bar|pub|cafe|biergarten)$"](area.kl);
   nwr["shop"~"^(alcohol|wine|beverages)$"](area.kl);
   nwr["amenity"="restaurant"]["alcohol"="yes"](area.kl);
-  nwr["name"~"bevco|beverages corporation|kerala state beverages|consumerfed|premium",i](area.kl);
+  nwr["name"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
   nwr["operator"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
   nwr["brand"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
   nwr["name"~"toddy|kallu|kalu|shaap",i](area.kl);
