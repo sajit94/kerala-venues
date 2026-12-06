@@ -7,13 +7,19 @@ import { execute, sql } from './d1.js';
 import { toRow } from '../src/classify.js';
 
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+// BEVCO outlets are tagged in many ways in OSM: as shops, as named places, or only through
+// operator/brand. Toddy shops are matched by name. Each branch must match a name, operator
+// or brand that classify.js also recognises, so nothing is fetched that gets dropped later.
 const QUERY = `[out:json][timeout:240];
 area["ISO3166-2"="IN-KL"]->.kl;
 (
   nwr["amenity"~"^(bar|pub|cafe|biergarten)$"](area.kl);
-  nwr["shop"~"^(alcohol|wine)$"](area.kl);
+  nwr["shop"~"^(alcohol|wine|beverages)$"](area.kl);
   nwr["amenity"="restaurant"]["alcohol"="yes"](area.kl);
-  nwr["name"~"toddy|kallu|shaap",i](area.kl);
+  nwr["name"~"bevco|beverages corporation|kerala state beverages|consumerfed|premium",i](area.kl);
+  nwr["operator"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
+  nwr["brand"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
+  nwr["name"~"toddy|kallu|kalu|shaap",i](area.kl);
 );
 out center tags;`;
 
