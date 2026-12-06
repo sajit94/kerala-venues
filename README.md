@@ -16,6 +16,10 @@ Each venue has ratings, hours, a live chat room and check-in "stamps". Informati
 **Stack:** Cloudflare Worker (API) + static assets (`public/`) + D1 (SQLite database) +
 Durable Objects (one live chat room per venue) + MapLibre GL JS with OpenFreeMap tiles + Google Places (New) (ratings and hours).
 
+## Finding places near you
+
+The browser asks to use your location to find nearby venues; your coordinates are used for that search and are never stored. If location is unavailable, the app shows places around Kochi. Choose a 5, 10, 15 or 20 km radius, filter Everything, BEVCO runs, bars and pubs, toddy shops, chill spots, restaurants or wine and beer shops, and search by name, address or Malayalam name.
+
 ## 1. One-time setup
 
 ```bash
@@ -29,7 +33,7 @@ For local development, copy `.dev.vars.example` to `.dev.vars` and set a long ra
 npx wrangler secret put SITE_SECRET            # optional for deployments managed outside the dashboard
 ```
 
-## 2. Database
+## Get the real data
 
 ```bash
 npm run migrate:local && npm run seed:sample -- --local    # local dev database
@@ -44,13 +48,13 @@ npm run ingest:osm                  # or: npm run ingest:osm -- --file kerala.js
 
 Add Google ratings, hours and place IDs (run monthly; Google allows caching most fields for 30 days):
 
-Create a Google Places (New) API key in Google Cloud Console, enable that API, and restrict the key to it. The ingest script uses this key only; the map needs no API key.
+The Google Places step stores rating, count, hours and place ID only; it does not fetch or store reviews. It uses the Places API, so keep `--limit` within your free allowance.
 
 ```bash
 GOOGLE_API_KEY=your-places-key npm run ingest:google -- --limit 200
 ```
 
-Never store Google reviews or photos. The script keeps only rating, count, hours and place ID.
+Create a Google Places (New) API key in Google Cloud Console, enable that API, and restrict the key to it. The script keeps only rating, count, hours and place ID; the app links to Google for reviews instead of fetching them.
 
 ## 3. Run locally
 

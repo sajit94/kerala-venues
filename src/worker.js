@@ -2,6 +2,7 @@
 import { makeToken, readToken } from './auth.js';
 import { verifyCheckIn } from './geofence.js';
 import { checkMessage, AUTO_MUTE_REPORTS, AUTO_MUTE_MS } from './moderation.js';
+import { bboxFor, CATEGORY_GROUPS, filterAndSort } from './search.js';
 
 export { ChatRoom } from './chat-room.js';
 
@@ -67,38 +68,44 @@ async function route(request, env) {
 }
 
 async function listVenues(env, url) {
-  const where = [];
-  const args = [];
-  const bbox = url.searchParams.get('bbox');
-  const type = url.searchParams.get('type');
-  const q = url.searchParams.get('q');
-  const limit = Math.min(Number(url.searchParams.get('limit')) || 1500, 3000);
+  const requestedLat = parseCoordinate(url.searchParams.get('lat'), -90, 90);
+  const requestedLng = parseCoordinate(url.searchParams.get('lng'), -180, 180);
+  const useDefaultCentre = requestedLat === null || requestedLng === null;
+  const lat = useDefaultCentre ? 9.9312 : requestedLat;
+  const lng = useDefaultCentre ? 76.2673 : requestedLng;
+  const radius = Number(url.searchParams.get('radius'));
+  const radiusKm = [5, 10, 15, 20].includes(radius) ? radius : 15;
+  const category = (url.searchParams.get('category') || 'all').trim().toLowerCase();
+  const types = CATEGORY_GROUPS[category];
+  const q = (url.searchParams.get('q') || '').slice(0, 60).trim();
+  const centre = { lat, lng, source: useDefaultCentre ? 'default' : 'user' };
 
-  if (bbox) {
-    const [w, s, e, n] = bbox.split(',').map(Number);
-    if ([w, s, e, n].every(Number.isFinite)) {
-      where.push('lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?');
-      args.push(s, n, w, e);
-    }
-  }
-  if (type) {
-    const ts = type.split(',').filter((t) => /^[A-Z_]+$/.test(t));
-    if (ts.length) {
-      where.push(`type IN (${ts.map(() => '?').join(',')})`);
-      args.push(...ts);
-    }
-  }
+  if (!types) return json({ centre, radiusKm, venues: [] });
+
+  const bounds = bboxFor(lat, lng, radiusKm);
+  const where = [
+    '((v.lat BETWEEN ? AND ? AND v.lng BETWEEN ? AND ?) OR v.lat IS NULL OR v.lng IS NULL)',
+    `v.type IN (${types.map(() => '?').join(',')})`,
+  ];
+  const args = [bounds.minLat, bounds.maxLat, bounds.minLng, bounds.maxLng, ...types];
   if (q) {
-    const like = `%${q.slice(0, 60)}%`;
-    where.push('(name LIKE ? OR address LIKE ? OR name_ml LIKE ?)');
+    where.push('(v.name LIKE ? OR v.name_ml LIKE ? OR v.address LIKE ?)');
+    const like = `%${q}%`;
     args.push(like, like, like);
   }
 
   const sql = `SELECT v.id, v.name, v.name_ml, v.type, v.lat, v.lng, v.address, v.serves_alcohol,
                       v.g_rating, v.g_count, ${RATING_SQL}
-               FROM venues v ${where.length ? 'WHERE ' + where.join(' AND ') : ''} LIMIT ${limit}`;
+               FROM venues v WHERE ${where.join(' AND ')}`;
   const { results } = await env.DB.prepare(sql).bind(...args).all();
-  return json({ venues: results });
+  const venues = filterAndSort(results, { lat, lng, radiusKm, types, q });
+  return json({ centre, radiusKm, venues });
+}
+
+function parseCoordinate(value, min, max) {
+  if (value === null || value.trim() === '') return null;
+  const coordinate = Number(value);
+  return Number.isFinite(coordinate) && coordinate >= min && coordinate <= max ? coordinate : null;
 }
 
 async function getVenue(env, idStr) {

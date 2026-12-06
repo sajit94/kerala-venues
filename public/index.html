@@ -13,36 +13,45 @@
 <body>
 <div class="strip">Sip smart. Never drink and drive. Legal age only. Venue details are informational and may be out of date.</div>
 
-<header class="top">
-  <div class="brand">
-    <span class="logo" aria-hidden="true">K</span>
-    <div><h1>Kerala, but make it a night out.</h1><p class="sub">Bars, kallu shaaps, BEVCO runs &amp; chill spots, each with a live chat. We sell nothing.</p></div>
-  </div>
-  <label class="search"><span class="sr">Search venues</span>
-    <input id="q" type="search" placeholder="Search a place, a vibe, or 'toddy'" autocomplete="off">
-  </label>
-  <nav class="chips" id="chips" aria-label="Filter venues"></nav>
-</header>
-
-<main class="layout">
-  <aside class="panel" id="panel" aria-label="Venue list">
-    <div class="panel-head"><span id="count">Loading venues…</span></div>
-    <ul id="list" class="list"></ul>
-  </aside>
-  <section class="mapwrap" aria-label="Map">
-    <div id="map"></div>
-    <button class="toggle pop" id="toggle" type="button">Show list</button>
-    <div class="legend" aria-hidden="true">
-      <span><i style="background:#16B5A5"></i>BEVCO run</span><span><i style="background:#FF5A4E"></i>Bars &amp; pubs</span>
-      <span><i style="background:#B6E04A"></i>Kallu shaap</span><span><i style="background:#FFB627"></i>Chill spots</span>
+<div id="home-view">
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">K</span>
+      <div><h1>Kerala, but make it a night out.</h1><p class="sub">Bars, kallu shaaps, BEVCO runs &amp; chill spots, each with a live chat. We sell nothing.</p></div>
     </div>
-  </section>
-</main>
+    <div class="home-controls">
+      <label class="search"><span class="sr">Search venues</span>
+        <input id="q" type="search" placeholder="Search a place, a vibe, or 'toddy'" autocomplete="off">
+      </label>
+      <label class="radius-control">Within
+        <select id="radius" aria-label="Search radius">
+          <option value="5">5 km</option><option value="10">10 km</option><option value="15" selected>15 km</option><option value="20">20 km</option>
+        </select>
+      </label>
+      <button id="locate" class="location-button pop" type="button">Use my location</button>
+      <p class="location-status" id="location-status" aria-live="polite">Checking your location…</p>
+    </div>
+    <nav class="chips" id="chips" aria-label="Filter venues"></nav>
+  </header>
 
-<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Venue details">
-  <button class="close pop" id="close" type="button" aria-label="Close details">Close</button>
-  <div id="detail"></div>
-</aside>
+  <main class="layout" id="home">
+    <aside class="panel" id="panel" aria-label="Venue list">
+      <div class="panel-head"><span id="count">Loading venues…</span><button id="widen" class="widen pop" type="button" hidden>Widen to 20 km</button></div>
+      <ul id="list" class="list"></ul>
+      <button id="more" class="show-more pop" type="button" hidden>Show more</button>
+    </aside>
+    <section class="mapwrap" aria-label="Map">
+      <div id="map"></div>
+      <div class="legend" aria-hidden="true">
+        <span><i style="background:#16B5A5"></i>BEVCO runs</span><span><i style="background:#FF5A4E"></i>Bars &amp; pubs</span>
+        <span><i style="background:#B6E04A"></i>Kallu shaap</span><span><i style="background:#FFB627"></i>Chill spots</span>
+        <span><i style="background:#A78BFA"></i>Restaurants</span><span><i style="background:#53A8E8"></i>Wine &amp; beer shops</span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<main id="venue-page" class="venue-page" hidden></main>
 
 <div class="gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-title">
   <div class="gate-card">
