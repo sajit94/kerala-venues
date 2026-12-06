@@ -95,6 +95,18 @@ function initMap() {
   });
 }
 
+function showPreview(venue, lngLat) {
+  if (!state.map || typeof maplibregl === 'undefined') return;
+  if (!state.popup) {
+    state.popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 22, maxWidth: '260px', className: 'venue-preview' });
+  }
+  state.popup.setLngLat(lngLat).setHTML(previewHtml(venue)).addTo(state.map);
+}
+
+function hidePreview() {
+  state.popup?.remove();
+}
+
 function findCard(id) {
   return [...$('#list').querySelectorAll('[data-id]')].find((card) => card.dataset.id === String(id));
 }
@@ -126,10 +138,23 @@ function updateMap() {
     element.textContent = group[1];
     element.title = venue.name;
     element.dataset.venueId = String(venue.id);
-    element.addEventListener('mouseenter', () => setHighlighted(venue.id, true));
-    element.addEventListener('mouseleave', () => setHighlighted(venue.id, false));
+    const lngLat = [Number(venue.lng), Number(venue.lat)];
+    element.addEventListener('mouseenter', () => {
+      setHighlighted(venue.id, true);
+      showPreview(venue, lngLat);
+    });
+    element.addEventListener('mouseleave', () => {
+      setHighlighted(venue.id, false);
+      hidePreview();
+    });
+    element.addEventListener('focus', () => showPreview(venue, lngLat));
+    element.addEventListener('blur', hidePreview);
     element.addEventListener('click', () => navigateToVenue(venue.id));
-    const marker = new maplibregl.Marker({ element }).setLngLat([Number(venue.lng), Number(venue.lat)]).addTo(state.map);
+    element.tabIndex = 0;
+    element.setAttribute('role', 'button');
+    element.setAttribute('aria-label', `${venue.name}, open details`);
+    element.addEventListener('keydown', (e) => { if (e.key === 'Enter') navigateToVenue(venue.id); });
+    const marker = new maplibregl.Marker({ element }).setLngLat(lngLat).addTo(state.map);
     state.markers.set(String(venue.id), marker);
   }
 
@@ -162,18 +187,61 @@ function renderList() {
   }
   $('#list').innerHTML = state.venues.slice(0, state.listLimit).map((venue) => {
     const type = TYPES[venue.type] || { label: venue.type, group: 'cafes' };
-    const userRating = venue.u_rating !== null && venue.u_rating !== undefined;
-    const rating = userRating ? venue.u_rating : venue.g_rating;
-    const ratingText = rating === null || rating === undefined ? ''
-      : `<span class="tag rate">${Number(rating).toFixed(1)} ★${userRating ? ` · ${venue.u_count || 0}` : ' · Google'}</span>`;
-    const distance = venue.distance_km === null || venue.distance_km === undefined
-      ? 'Distance unavailable' : `${Number(venue.distance_km).toFixed(1)} km`;
-    return `<li><button class="card pop" data-id="${esc(venue.id)}">
-      <div class="row"><span class="tag" style="background:${GROUPS[type.group][0]}">${esc(type.label)}</span>${ratingText}</div>
-      <h3>${esc(venue.name)}</h3><div class="muted">${esc(venue.address || 'Address unavailable')}</div>
-      <div class="distance">${distance}</div></button></li>`;
+    return `<li><button class="card" data-id="${esc(venue.id)}" type="button">
+      <span class="card-top">
+        <span class="tag" style="background:${GROUPS[type.group][0]}">${esc(type.label)}</span>
+        <span class="distance">${distanceLabel(venue)}</span>
+      </span>
+      <span class="card-name">${esc(venue.name)}</span>
+      <span class="card-meta">${esc(venue.address || 'Address not listed')}</span>
+      ${cardDetails(venue)}
+    </button></li>`;
   }).join('');
   $('#more').hidden = total <= state.listLimit;
+}
+
+function ratingLabel(venue) {
+  if (venue.u_rating !== null && venue.u_rating !== undefined) return `${Number(venue.u_rating).toFixed(1)} ★ · ${venue.u_count || 0} ours`;
+  if (venue.g_rating !== null && venue.g_rating !== undefined) return `${Number(venue.g_rating).toFixed(1)} ★ · Google`;
+  return '';
+}
+
+function distanceLabel(venue) {
+  return venue.distance_km === null || venue.distance_km === undefined ? '' : `${Number(venue.distance_km).toFixed(1)} km`;
+}
+
+function hoursSummary(venue) {
+  if (Array.isArray(venue.g_hours) && venue.g_hours.length) return venue.g_hours[0];
+  return venue.opening_hours || '';
+}
+
+// Compact facts shown on each list card, so people can judge a place before opening it.
+function cardDetails(venue) {
+  const facts = [];
+  const rating = ratingLabel(venue);
+  if (rating) facts.push(`<span class="fact fact-rating">${esc(rating)}</span>`);
+  const hours = hoursSummary(venue);
+  if (hours) facts.push(`<span class="fact">${esc(hours)}</span>`);
+  const alcohol = venue.serves_alcohol === 'TAKEAWAY' ? 'Take-away only' : venue.serves_alcohol === 'YES' ? 'Serves alcohol' : '';
+  if (alcohol) facts.push(`<span class="fact">${alcohol}</span>`);
+  if (venue.phone) facts.push(`<span class="fact">${esc(venue.phone)}</span>`);
+  const amenities = (venue.amenities || []).slice(0, 3).map((amenity) => `<span class="fact">${esc(amenity)}</span>`);
+  const all = [...facts, ...amenities];
+  return all.length ? `<span class="card-facts">${all.join('')}</span>` : '';
+}
+
+// Hover (or focus) preview on a map pin: name, type, distance, rating and hours.
+function previewHtml(venue) {
+  const type = TYPES[venue.type] || { label: venue.type, group: 'cafes' };
+  const rating = ratingLabel(venue);
+  const hours = hoursSummary(venue);
+  return `<div class="preview">
+    <span class="tag" style="background:${GROUPS[type.group][0]}">${esc(type.label)}</span>
+    <strong>${esc(venue.name)}</strong>
+    <span>${[distanceLabel(venue), rating].filter(Boolean).map(esc).join(' · ')}</span>
+    ${hours ? `<span>${esc(hours)}</span>` : ''}
+    <span class="preview-open">Open for details</span>
+  </div>`;
 }
 
 async function searchVenues() {

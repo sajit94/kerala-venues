@@ -94,12 +94,32 @@ async function listVenues(env, url) {
     args.push(like, like, like);
   }
 
-  const sql = `SELECT v.id, v.name, v.name_ml, v.type, v.lat, v.lng, v.address, v.serves_alcohol,
+  const sql = `SELECT v.id, v.name, v.name_ml, v.type, v.lat, v.lng, v.address, v.district, v.phone, v.website,
+                      v.opening_hours, v.g_hours, v.google_place_id, v.serves_alcohol, v.amenities,
                       v.g_rating, v.g_count, ${RATING_SQL}
                FROM venues v WHERE ${where.join(' AND ')}`;
   const { results } = await env.DB.prepare(sql).bind(...args).all();
-  const venues = filterAndSort(results, { lat, lng, radiusKm, types, q });
+  const venues = filterAndSort(results, { lat, lng, radiusKm, types, q }).map(withParsedFields);
   return json({ centre, radiusKm, venues });
+}
+
+// Turn the JSON text columns into arrays, and never send broken JSON to the browser.
+function withParsedFields(venue) {
+  return {
+    ...venue,
+    amenities: parseJsonArray(venue.amenities),
+    g_hours: parseJsonArray(venue.g_hours),
+  };
+}
+
+function parseJsonArray(value) {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 function parseCoordinate(value, min, max) {
