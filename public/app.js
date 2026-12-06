@@ -19,7 +19,7 @@ const LINGO = {
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const state = {
-  filter: 'all', q: '', venues: [], markers: new Map(), map: null,
+  filter: 'all', q: '', venues: [], markers: new Map(), map: null, mapLoaded: false,
   token: localStorage.getItem('kv_token'), name: localStorage.getItem('kv_name'), cur: null, ws: null
 };
 
@@ -37,47 +37,41 @@ go.onclick = async () => {
 };
 if (state.token) gate.classList.add('hide');
 
-// ---------- Google Maps ----------
-function loadGoogleMaps(key) {
-  return new Promise((resolve, reject) => {
-    if (window.google?.maps) return resolve();
-    const s = document.createElement('script');
-    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly`;
-    s.async = true;
-    s.onload = resolve;
-    s.onerror = () => reject(new Error('Google Maps failed to load'));
-    document.head.appendChild(s);
-  });
-}
-
-function markerIcon(v) {
-  const g = GROUPS[(TYPES[v.type] || { group: 'cafes' }).group];
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 34 34">` +
-    `<circle cx="17" cy="17" r="15" fill="${g[0]}" stroke="#fff" stroke-width="2"/>` +
-    `<text x="17" y="22" font-family="sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#111">${g[1]}</text></svg>`;
-  return {
-    url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg),
-    scaledSize: new google.maps.Size(34, 34),
-    anchor: new google.maps.Point(17, 17)
-  };
-}
-
+// ---------- MapLibre ----------
 function initMap() {
-  state.map = new google.maps.Map($('#map'), {
-    center: { lat: 10.1, lng: 76.4 }, zoom: 8,
-    mapTypeControl: false, streetViewControl: false, fullscreenControl: true
+  state.map = new maplibregl.Map({
+    container: 'map',
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+    center: [76.4, 10.1],
+    zoom: 7
+  });
+  state.map.addControl(new maplibregl.NavigationControl(), 'top-right');
+  state.map.on('load', () => {
+    state.mapLoaded = true;
+    fitBounds();
   });
 }
 
 function buildMarkers() {
-  state.markers.forEach((m) => m.setMap(null));
-  state.markers.clear();
   if (!state.map) return;
   state.venues.forEach((v) => {
-    const m = new google.maps.Marker({ position: { lat: v.lat, lng: v.lng }, map: state.map, title: v.name, icon: markerIcon(v) });
-    m.addListener('click', () => openVenue(v.id));
+    const g = GROUPS[(TYPES[v.type] || { group: 'cafes' }).group];
+    const element = document.createElement('div');
+    element.className = 'pin';
+    element.style.backgroundColor = g[0];
+    element.textContent = g[1];
+    element.title = v.name;
+    element.addEventListener('click', () => openVenue(v.id));
+    const m = new maplibregl.Marker({ element }).setLngLat([v.lng, v.lat]).addTo(state.map);
     state.markers.set(v.id, m);
   });
+}
+
+function fitBounds() {
+  if (!state.map || !state.mapLoaded || !state.venues.length) return;
+  const bounds = new maplibregl.LngLatBounds();
+  state.venues.forEach((v) => bounds.extend([v.lng, v.lat]));
+  state.map.fitBounds(bounds, { padding: 40 });
 }
 
 function visible() {
@@ -90,7 +84,7 @@ function ratingOf(v) { const r = v.u_rating ?? v.g_rating; return r ? Number(r).
 function render() {
   const vs = visible();
   const shown = new Set(vs.map((v) => v.id));
-  state.markers.forEach((m, id) => m.setVisible(shown.has(id)));
+  state.markers.forEach((m, id) => { m.getElement().style.display = shown.has(id) ? 'block' : 'none'; });
   $('#count').textContent = vs.length ? `${vs.length} places${vs.length >= 1500 ? ' (zoom in for more)' : ''}` : 'Nothing here. Even the coconuts are confused.';
   $('#list').innerHTML = vs.slice(0, 150).map((v) => {
     const t = TYPES[v.type] || { label: v.type, group: 'cafes' }, r = ratingOf(v);
@@ -103,7 +97,7 @@ $('#list').addEventListener('click', (e) => {
   const b = e.target.closest('[data-id]');
   if (!b) return;
   const v = state.venues.find((x) => x.id == b.dataset.id);
-  if (v && state.map) { state.map.panTo({ lat: v.lat, lng: v.lng }); state.map.setZoom(15); }
+  if (v && state.map) state.map.flyTo({ center: [v.lng, v.lat], zoom: 15 });
   openVenue(b.dataset.id);
 });
 
@@ -114,22 +108,12 @@ async function load() {
   } catch (e) { $('#count').textContent = 'Could not load venues. Try again in a moment.'; return; }
   buildMarkers();
   render();
-  if (state.map && state.venues.length) {
-    const b = new google.maps.LatLngBounds();
-    state.venues.forEach((v) => b.extend({ lat: v.lat, lng: v.lng }));
-    state.map.fitBounds(b, 40);
-  }
+  fitBounds();
 }
 
-async function boot() {
-  let cfg = {};
-  try { cfg = await (await fetch('/api/config')).json(); } catch (e) { /* no config, list still works */ }
-  if (!cfg.mapsKey) {
-    $('#map').innerHTML = '<p class="fine" style="padding:2em">Map is off: set GOOGLE_MAPS_BROWSER_KEY in wrangler.jsonc and redeploy.</p>';
-  } else {
-    try { await loadGoogleMaps(cfg.mapsKey); initMap(); }
-    catch (e) { $('#map').innerHTML = '<p class="fine" style="padding:2em">The map could not load. The venue list still works.</p>'; }
-  }
+function boot() {
+  if (typeof maplibregl !== 'undefined') initMap();
+  else $('#map').innerHTML = '<p class="fine" style="padding:2em">The map could not load. The venue list still works.</p>';
   load();
 }
 

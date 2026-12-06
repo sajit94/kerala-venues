@@ -26,9 +26,6 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatRoom"] }],
 
-  // Set the Google Maps key as a secret in Workers & Pages → Settings → Variables and Secrets,
-  // or with `npx wrangler secret put GOOGLE_MAPS_BROWSER_KEY`.
-
   // Secret (never commit): run once per environment
   //   npx wrangler secret put SITE_SECRET
 }

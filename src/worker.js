@@ -52,7 +52,6 @@ async function route(request, env) {
     const r = await env.DB.prepare('SELECT COUNT(*) AS c FROM venues').first();
     return json({ ok: true, venues: r.c });
   }
-  if (a === 'config' && m === 'GET') return json({ mapsKey: env.GOOGLE_MAPS_BROWSER_KEY || null });
   if (a === 'ws' && m === 'GET') return connectChat(request, env, url);
 
   if (a === 'venues' && !b && m === 'GET') return listVenues(env, url);

@@ -2,7 +2,7 @@
 
 ## Setup after deploy
 
-In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set both `SITE_SECRET` and `GOOGLE_MAPS_BROWSER_KEY` as secrets. You can also set the Maps key with `npx wrangler secret put GOOGLE_MAPS_BROWSER_KEY`. Then run the database migration once:
+In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set `SITE_SECRET` as a secret. Then run the database migration once:
 
 ```bash
 npx wrangler d1 migrations apply kerala-venues --remote
@@ -14,7 +14,7 @@ Travel guide for bars, pubs, kallu shaaps, BEVCO / Premium BEVCO outlets and caf
 Each venue has ratings, hours, a live chat room and check-in "stamps". Information only: no sales.
 
 **Stack:** Cloudflare Worker (API) + static assets (`public/`) + D1 (SQLite database) +
-Durable Objects (one live chat room per venue) + Google Maps JavaScript API (map) + Google Places (New) (ratings and hours).
+Durable Objects (one live chat room per venue) + MapLibre GL JS with OpenFreeMap tiles + Google Places (New) (ratings and hours).
 
 ## 1. One-time setup
 
@@ -28,13 +28,6 @@ For local development, copy `.dev.vars.example` to `.dev.vars` and set a long ra
 ```bash
 npx wrangler secret put SITE_SECRET            # optional for deployments managed outside the dashboard
 ```
-
-Google keys (create them in Google Cloud Console, with billing and a budget alert on):
-
-- **Maps JavaScript API browser key:** enable "Maps JavaScript API", restrict it by HTTP referrer to your domain
-  (for example `https://your-domain/*` and `https://kerala-venues.<subdomain>.workers.dev/*`). Set it as the
-  `GOOGLE_MAPS_BROWSER_KEY` secret in the Cloudflare dashboard.
-- **Places API (New) server key:** enable "Places API (New)", restrict it to that API. Used only by the ingest script on your computer.
 
 ## 2. Database
 
@@ -50,6 +43,8 @@ npm run ingest:osm                  # or: npm run ingest:osm -- --file kerala.js
 ```
 
 Add Google ratings, hours and place IDs (run monthly; Google allows caching most fields for 30 days):
+
+Create a Google Places (New) API key in Google Cloud Console, enable that API, and restrict the key to it. The ingest script uses this key only; the map needs no API key.
 
 ```bash
 GOOGLE_API_KEY=your-places-key npm run ingest:google -- --limit 200
@@ -87,4 +82,4 @@ Pushing to `main` then runs tests, applies migrations and deploys. `SITE_SECRET`
 - **Before going public:** confirm the legal drinking age and any alcohol-listing rules with a local lawyer. Add a privacy
   policy and delete-my-data route (India DPDP Act 2023). Add Google/Apple sign-in before heavy promotion.
 - **Costs:** Workers, D1 and Durable Objects have free allowances on the Cloudflare free plan, but limits change, so check the pricing
-  page before launch. Google Maps and Places bill per request.
+  page before launch. Google Places bills per request.
