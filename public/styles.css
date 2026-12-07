@@ -520,8 +520,18 @@ h1 {
   font-size: 12px;
 }
 
+.action-status {
+  min-height: 0;
+  padding: 0 10px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.action-status:not(:empty) { padding-top: 7px; padding-bottom: 7px; }
+.action-status.error { color: #8F2E20; font-weight: 600; }
+
 .review { display: grid; gap: 8px; margin-top: 8px; }
 .review textarea { height: 74px; padding: 9px 13px; font-family: inherit; }
+.review button:disabled { opacity: .65; cursor: wait; }
 .rev { border-top: 1px dashed var(--rule); padding: 9px 0; font-size: 13px; }
 
 /* ---------- add a place ---------- */

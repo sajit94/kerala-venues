@@ -41,12 +41,28 @@ const gate = $('#gate'), age = $('#age'), consent = $('#consent'), go = $('#go')
 function syncGate() { const ok = age.checked && consent.checked; go.disabled = !ok; go.textContent = ok ? "Let's go" : 'Tick both to go'; }
 age.onchange = consent.onchange = syncGate;
 go.onclick = async () => {
+  const status = $('#gate-status');
+  go.disabled = true;
+  go.textContent = 'Checking…';
+  status.textContent = '';
   try {
     const r = await fetch('/api/guest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ageConfirmed: true, consent: true }) });
-    const j = await r.json();
-    if (j.token) { state.token = j.token; state.name = j.name; localStorage.setItem('kv_token', j.token); localStorage.setItem('kv_name', j.name); }
-  } catch (e) { /* browse-only if the API is unreachable */ }
-  gate.classList.add('hide');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.token) throw new Error('Could not start a session. Please try again.');
+    state.token = j.token;
+    state.name = j.name;
+    localStorage.setItem('kv_token', j.token);
+    localStorage.setItem('kv_name', j.name);
+    gate.classList.add('hide');
+    if (state.currentVenue) {
+      $('#msgs').replaceChildren();
+      startChat(state.currentVenue);
+    }
+  } catch (e) {
+    status.textContent = e.message || 'Could not start a session. Please check your connection and try again.';
+  } finally {
+    syncGate();
+  }
 };
 if (state.token) gate.classList.add('hide');
 
@@ -507,6 +523,7 @@ function renderVenue(v) {
     <section class="chat" id="chat">
       <h3>The Table <span class="muted" id="online">${v.online || 0} here now</span></h3>
       <div class="rules"><b>House rules:</b> be nice. No phone numbers, live locations or sales pitches.</div>
+      <div id="chat-status" class="action-status" role="status" aria-live="polite"></div>
       <div class="msgs" id="msgs" aria-live="polite"></div><div id="warn"></div>
       <div class="compose"><input id="msgin" maxlength="500" placeholder="Say something nice (or useful)" aria-label="Message"><button id="send" class="pop" type="button">Send</button></div>
       <div class="compose" style="border-top:0;padding-top:0"><button id="stamp" class="pop" type="button" style="background:var(--lime);flex:1">I'm here. Stamp me!</button></div>
@@ -514,6 +531,7 @@ function renderVenue(v) {
     <section class="venue-section">
       <h2>What travellers say</h2>
       <div id="revs"></div>
+      <div id="review-status" class="action-status" role="status" aria-live="polite"></div>
       <form class="review" id="revform">
         <select id="stars" aria-label="Stars"><option value="5">5 stars</option><option value="4">4 stars</option><option value="3">3 stars</option><option value="2">2 stars</option><option value="1">1 star</option></select>
         <textarea id="revtext" maxlength="800" placeholder="Tell fellow travellers what to expect"></textarea>
@@ -556,19 +574,77 @@ window.addEventListener('popstate', routeFromHash);
 window.addEventListener('hashchange', routeFromHash);
 
 async function loadReviews(id) {
-  const j = await (await fetch(`/api/venues/${id}/reviews`)).json();
-  if (state.activeVenueId !== String(id)) return;
-  $('#revs').innerHTML = j.reviews.length
-    ? j.reviews.map((r) => `<div class="rev"><b>${esc(r.name)}</b> · ${r.stars}/5<div>${esc(r.body || '')}</div></div>`).join('')
-    : '<div class="muted">Be the first to review this place.</div>';
+  try {
+    const response = await fetch(`/api/venues/${encodeURIComponent(id)}/reviews`);
+    if (!response.ok) throw new Error('Could not load reviews. Try again.');
+    const j = await response.json();
+    if (state.activeVenueId !== String(id)) return;
+    $('#revs').innerHTML = j.reviews.length
+      ? j.reviews.map((r) => `<div class="rev"><b>${esc(r.name)}</b> · ${r.stars}/5<div>${esc(r.body || '')}</div></div>`).join('')
+      : '<div class="muted">Be the first to review this place.</div>';
+  } catch (error) {
+    if (state.activeVenueId === String(id)) setActionStatus('#review-status', error.message || 'Could not load reviews. Try again.', true);
+  }
 }
 const auth = () => ({ 'Content-Type': 'application/json', Authorization: 'Bearer ' + (state.token || '') });
 function warn(msg) { const w = $('#warn'); if (w) w.innerHTML = msg ? `<div class="warn">${esc(msg)}</div>` : ''; }
+function setActionStatus(selector, message, isError = false) {
+  const el = $(selector);
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle('error', isError);
+}
+function requireSignIn(message) {
+  state.token = null;
+  state.name = null;
+  localStorage.removeItem('kv_token');
+  localStorage.removeItem('kv_name');
+  age.checked = false;
+  consent.checked = false;
+  syncGate();
+  $('#gate-status').textContent = message;
+  gate.classList.remove('hide');
+}
 
 async function postReview(id) {
-  if (!state.token) return warn('Tick the age and privacy boxes first (refresh to see them).');
-  const r = await fetch(`/api/venues/${id}/reviews`, { method: 'POST', headers: auth(), body: JSON.stringify({ stars: $('#stars').value, body: $('#revtext').value }) });
-  if (r.ok) { $('#revtext').value = ''; loadReviews(id); } else warn('Could not post that review. Check the text and try again.');
+  if (!state.token) {
+    requireSignIn('Confirm your age and privacy consent to post a review.');
+    return;
+  }
+  const button = $('#revform button[type="submit"]');
+  button.disabled = true;
+  button.textContent = 'Posting…';
+  setActionStatus('#review-status', '');
+  try {
+    const r = await fetch(`/api/venues/${encodeURIComponent(id)}/reviews`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ stars: $('#stars').value, body: $('#revtext').value }),
+    });
+    const result = await r.json().catch(() => ({}));
+    if (r.status === 401 || result.error === 'SIGN_IN') {
+      requireSignIn('Your session expired. Confirm your age and privacy consent again to continue.');
+      return;
+    }
+    if (!r.ok) {
+      const messages = {
+        BAD_STARS: 'Choose a rating from 1 to 5 stars.',
+        BLOCKED_CONTENT: 'That review contains content that is not allowed.',
+        PHONE_NUMBER: 'Phone numbers cannot be included in reviews.',
+        LOCATION_SHARING: 'Live locations cannot be included in reviews.',
+        PROMOTION: 'Promotional reviews are not allowed.',
+      };
+      throw new Error(messages[result.error] || 'Could not post your review. Please try again.');
+    }
+    $('#revtext').value = '';
+    setActionStatus('#review-status', 'Your review was posted.');
+    await loadReviews(id);
+  } catch (error) {
+    setActionStatus('#review-status', error.message || 'Could not post your review. Check your connection and try again.', true);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Add my review';
+  }
 }
 
 function checkIn(id) {
@@ -599,37 +675,91 @@ function addMsg(m) {
 }
 
 async function startChat(v) {
-  const j = await (await fetch(`/api/venues/${v.id}/messages`)).json();
+  const send = () => {
+    const input = $('#msgin');
+    const body = input.value.trim();
+    if (!body) return;
+    if (!state.token) {
+      requireSignIn('Confirm your age and privacy consent to join the chat.');
+      return;
+    }
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      setActionStatus('#chat-status', 'Chat is reconnecting. Your message was not sent.', true);
+      return;
+    }
+    warn('');
+    state.ws.send(JSON.stringify({ t: 'msg', body }));
+    input.value = '';
+  };
+  $('#send').onclick = send;
+  $('#msgin').onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      send();
+    }
+  };
+
+  try {
+    const response = await fetch(`/api/venues/${encodeURIComponent(v.id)}/messages`);
+    if (!response.ok) throw new Error(`Could not load chat history (${response.status}).`);
+    const j = await response.json();
+    if (state.activeVenueId !== String(v.id)) return;
+    j.messages.forEach(addMsg);
+  } catch (error) {
+    if (state.activeVenueId === String(v.id)) setActionStatus('#chat-status', error.message || 'Could not load chat history.', true);
+  }
   if (state.activeVenueId !== String(v.id)) return;
-  j.messages.forEach(addMsg);
-  if (!state.token) { warn('Chat needs the age and privacy boxes ticked. Refresh to see them.'); return; }
+  if (!state.token) {
+    setActionStatus('#chat-status', 'Confirm your age and privacy consent to join the chat.');
+    return;
+  }
+  try {
+    const session = await fetch('/api/session', { headers: auth() });
+    if (state.activeVenueId !== String(v.id)) return;
+    if (session.status === 401) {
+      requireSignIn('Your session expired. Confirm your age and privacy consent again to continue.');
+      return;
+    }
+    if (!session.ok) throw new Error('Could not verify your session.');
+  } catch (error) {
+    if (state.activeVenueId === String(v.id)) {
+      setActionStatus('#chat-status', error.message || 'Could not verify your session. Check your connection and try again.', true);
+    }
+    return;
+  }
 
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/api/ws?venue=${v.id}&token=${encodeURIComponent(state.token)}`);
   state.ws = ws;
+  setActionStatus('#chat-status', 'Connecting to the chat…');
+  ws.onopen = () => {
+    if (state.activeVenueId === String(v.id) && state.ws === ws) setActionStatus('#chat-status', 'Connected. Say hello!');
+  };
   ws.onmessage = (e) => {
     if (state.activeVenueId !== String(v.id)) return;
     const m = JSON.parse(e.data);
-    if (m.t === 'msg') addMsg(m);
+    if (m.t === 'msg') { addMsg(m); setActionStatus('#chat-status', ''); }
     else if (m.t === 'presence' && $('#online')) $('#online').textContent = `${m.online} here now`;
     else if (m.t === 'removed') document.querySelector(`.msg[data-id="${m.id}"]`)?.remove();
-    else if (m.t === 'error') warn({
-      BLOCKED_CONTENT: 'That message is not allowed.', PHONE_NUMBER: 'Nice try. Phone numbers stay out of the chat.',
-      LOCATION_SHARING: 'Nice try. Live locations stay out of the chat.', PROMOTION: 'No sales pitches here.',
-      RATE_LIMIT: 'Slow down, traveller.', MUTED: 'You are muted for a while after reports.', SIGN_IN: 'Please sign in first.'
-    }[m.code] || 'Message not sent.');
+    else if (m.t === 'error') {
+      const message = {
+        BLOCKED_CONTENT: 'That message is not allowed.', PHONE_NUMBER: 'Nice try. Phone numbers stay out of the chat.',
+        LOCATION_SHARING: 'Nice try. Live locations stay out of the chat.', PROMOTION: 'No sales pitches here.',
+        RATE_LIMIT: 'Slow down, traveller.', MUTED: 'You are muted for a while after reports.', SIGN_IN: 'Please sign in first.'
+      }[m.code] || 'Message not sent.';
+      setActionStatus('#chat-status', message, true);
+    }
   };
   ws.onclose = (e) => {
-    if (state.activeVenueId === String(v.id) && (e.code === 1008 || e.code === 4401)) warn('Please sign in again to chat.');
+    if (state.activeVenueId !== String(v.id) || state.ws !== ws) return;
+    state.ws = null;
+    setActionStatus('#chat-status', e.code === 1000 ? 'Chat disconnected.' : 'Chat disconnected. Check your connection and try again.', true);
   };
-
-  const send = () => {
-    const i = $('#msgin'); const body = i.value.trim();
-    if (!body || ws.readyState !== 1) return;
-    warn(''); ws.send(JSON.stringify({ t: 'msg', venueId: v.id, body })); i.value = '';
+  ws.onerror = () => {
+    if (state.activeVenueId === String(v.id) && state.ws === ws) {
+      setActionStatus('#chat-status', 'Could not connect to chat. Check your connection and try again.', true);
+    }
   };
-  $('#send').onclick = send;
-  $('#msgin').onkeydown = (e) => { if (e.key === 'Enter') send(); };
 }
 
 if (typeof maplibregl !== 'undefined') initMap();

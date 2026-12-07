@@ -53,6 +53,10 @@ async function route(request, env) {
     const r = await env.DB.prepare('SELECT COUNT(*) AS c FROM venues').first();
     return json({ ok: true, venues: r.c });
   }
+  if (a === 'session' && m === 'GET') {
+    const u = await currentUser(request, env);
+    return u ? json({ id: u.id, name: u.name }) : fail('SIGN_IN', 401);
+  }
   if (a === 'ws' && m === 'GET') return connectChat(request, env, url);
 
   if (a === 'venues' && !b && m === 'GET') return listVenues(env, url);
