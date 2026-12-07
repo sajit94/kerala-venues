@@ -230,6 +230,7 @@ function hoursSummary(venue) {
 // Compact facts shown on each list card, so people can judge a place before opening it.
 function cardDetails(venue) {
   const facts = [];
+  if (venue.source === 'user' && !venue.verified) facts.push('<span class="fact">Added by a user, not yet checked</span>');
   const rating = ratingLabel(venue);
   if (rating) facts.push(`<span class="fact fact-rating">${esc(rating)}</span>`);
   const hours = hoursSummary(venue);
@@ -634,6 +635,46 @@ async function startChat(v) {
 if (typeof maplibregl !== 'undefined') initMap();
 else $('#map').innerHTML = '<p class="fine" style="padding:2em">The map could not load. The venue list still works.</p>';
 searchVenues();
+// Community suggestions: a person adds a place at the map centre. It shows as "not yet checked".
+const SUGGEST_ERRORS = {
+  SIGN_IN: 'Tick the age and privacy boxes first (refresh to see them).',
+  DUPLICATE: 'That place is already listed here.',
+  TOO_MANY: 'You have added enough places today. Try again tomorrow.',
+  OUTSIDE_KERALA: 'Move the map inside Kerala first.',
+  BAD_NAME: 'Give the place a name of 2 to 80 characters.',
+};
+
+function openSuggest() {
+  if (!state.token) { $('#location-status').textContent = SUGGEST_ERRORS.SIGN_IN; return; }
+  const c = state.map.getCenter();
+  $('#suggest-form').reset();
+  $('#suggest-msg').textContent = `This place is added at the map centre (${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}). Move the map there first.`;
+  $('#suggest-dialog').showModal();
+  $('#s-name').focus();
+}
+
+async function submitSuggestion(event) {
+  event.preventDefault();
+  const c = state.map.getCenter();
+  const r = await fetch('/api/venues', {
+    method: 'POST',
+    headers: auth(),
+    body: JSON.stringify({ name: $('#s-name').value, type: $('#s-type').value, address: $('#s-address').value, lat: c.lat, lng: c.lng }),
+  });
+  if (r.ok) {
+    $('#suggest-dialog').close();
+    $('#location-status').textContent = 'Thanks. Your place is listed and marked as not yet checked.';
+    searchVenues();
+    return;
+  }
+  const code = (await r.json().catch(() => ({}))).error;
+  $('#suggest-msg').textContent = SUGGEST_ERRORS[code] || 'Could not add that place. Check the name and try again.';
+}
+
+$('#suggest-open').addEventListener('click', openSuggest);
+$('#suggest-form').addEventListener('submit', submitSuggestion);
+$('#suggest-cancel').addEventListener('click', () => $('#suggest-dialog').close());
+
 requestLocation();
 routeFromHash();
 })();

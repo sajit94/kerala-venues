@@ -37,7 +37,7 @@
 
   <main class="layout" id="home">
     <aside class="panel" id="panel" aria-label="Venue list">
-      <div class="panel-head"><span id="count">Loading venues…</span><button id="widen" class="widen" type="button" hidden>Widen to 20 km</button></div>
+      <div class="panel-head"><span id="count">Loading venues…</span><span class="panel-actions"><button id="suggest-open" class="widen" type="button">Add a place</button><button id="widen" class="widen" type="button" hidden>Widen to 20 km</button></span></div>
       <ul id="list" class="list"></ul>
       <button id="more" class="show-more" type="button" hidden>Show more</button>
     </aside>
@@ -51,6 +51,24 @@
     </section>
   </main>
 
+  <dialog id="suggest-dialog" class="suggest" aria-labelledby="suggest-title">
+    <form id="suggest-form" method="dialog">
+      <h2 id="suggest-title">Add a place</h2>
+      <p id="suggest-msg" class="fine">Move the map to the spot first.</p>
+      <label>Name <input id="s-name" required minlength="2" maxlength="80" autocomplete="off"></label>
+      <label>Type <select id="s-type" required>
+        <option value="BEVCO">BEVCO outlet</option><option value="PREMIUM_BEVCO">Premium BEVCO</option>
+        <option value="TODDY_SHOP">Toddy shop or kallu shaap</option><option value="BAR">Bar</option>
+        <option value="PUB">Pub</option><option value="PRIVATE_SHOP">Wine or beer shop</option>
+        <option value="RESTAURANT">Restaurant that serves liquor</option><option value="CAFE">Café</option>
+      </select></label>
+      <label>Address (optional) <input id="s-address" maxlength="160" autocomplete="off"></label>
+      <div class="suggest-actions">
+        <button id="suggest-cancel" type="button">Cancel</button>
+        <button type="submit" class="go2">Add place</button>
+      </div>
+    </form>
+  </dialog>
   <footer class="foot">Venue data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Map by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>. Ratings and hours may come from Google Places. Not affiliated with BEVCO or any venue.</footer>
 </div>
 

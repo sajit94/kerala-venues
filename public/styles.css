@@ -548,3 +548,29 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   .pin { transition: none; }
 }
+
+/* ---------- add a place ---------- */
+.panel-actions { display: flex; gap: 6px; }
+.suggest {
+  border: var(--line);
+  border-radius: 8px;
+  padding: 16px;
+  width: min(380px, calc(100% - 32px));
+  background: var(--card);
+  color: var(--ink);
+}
+.suggest::backdrop { background: rgba(23, 35, 29, .6); }
+.suggest h2 { margin: 0 0 4px; font: 400 22px var(--display); }
+.suggest label { display: grid; gap: 4px; font-weight: 600; font-size: 13px; margin-top: 10px; }
+.suggest input, .suggest select {
+  height: 38px;
+  border: var(--line);
+  border-radius: 6px;
+  padding: 0 10px;
+  font: 500 14px var(--body);
+  background: #fff;
+  color: var(--ink);
+}
+.suggest-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.suggest-actions button { height: 38px; padding: 0 14px; border: var(--line); border-radius: 6px; background: #fff; font-weight: 600; }
+.suggest-actions .go2 { background: var(--leaf); color: var(--paper); border-color: var(--leaf); }

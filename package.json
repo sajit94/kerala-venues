@@ -3,7 +3,9 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
@@ -12,7 +14,9 @@
     "seed:sample": "node --no-warnings ingest/seed-sample.js",
     "ingest:osm": "node --no-warnings ingest/overpass.js",
     "ingest:google": "node --no-warnings ingest/google.js",
-    "test": "node --no-warnings --test"
+    "test": "node --no-warnings --test",
+    "ingest:google-discover": "node --no-warnings ingest/google-discover.js",
+    "ingest:geofabrik": "node --no-warnings ingest/geofabrik.js"
   },
   "devDependencies": {
     "wrangler": "^4"

@@ -28,13 +28,20 @@ async function fetchOverpass() {
   for (const url of ENDPOINTS) {
     try {
       const res = await fetch(url, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(QUERY),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'kerala-venues/0.2 (contact: you@example.com)' },
+        method: "POST",
+        body: "data=" + encodeURIComponent(QUERY),
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "kerala-venues/0.2 (contact: you@example.com)" },
       });
-      if (res.ok) return await res.json();
-      lastErr = new Error(`${url} -> HTTP ${res.status}`);
-    } catch (e) { lastErr = e; }
+      const text = await res.text();
+      // Overpass reports busy servers and query errors as XML or HTML, not JSON.
+      if (!res.ok || text.trimStart().startsWith("<")) {
+        const reason = (text.match(/<p>([^<]{0,200})/) || [])[1] || text.slice(0, 200);
+        lastErr = new Error(url + " -> HTTP " + res.status + ": " + reason.trim());
+        console.warn("Skipping " + url + ": " + lastErr.message);
+        continue;
+      }
+      return JSON.parse(text);
+    } catch (e) { lastErr = e; console.warn("Skipping " + url + ": " + e.message); }
   }
   throw lastErr;
 }

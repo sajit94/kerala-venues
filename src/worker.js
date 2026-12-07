@@ -56,6 +56,7 @@ async function route(request, env) {
   if (a === 'ws' && m === 'GET') return connectChat(request, env, url);
 
   if (a === 'venues' && !b && m === 'GET') return listVenues(env, url);
+  if (a === 'venues' && !b && m === 'POST') return suggestVenue(request, env);
   if (a === 'venues' && b && !c && m === 'GET') return getVenue(env, b);
   if (a === 'venues' && c === 'reviews' && m === 'GET') return listReviews(env, b);
   if (a === 'venues' && c === 'reviews' && m === 'POST') return postReview(request, env, b);
@@ -96,11 +97,42 @@ async function listVenues(env, url) {
 
   const sql = `SELECT v.id, v.name, v.name_ml, v.type, v.lat, v.lng, v.address, v.district, v.phone, v.website,
                       v.opening_hours, v.g_hours, v.google_place_id, v.serves_alcohol, v.amenities,
-                      v.g_rating, v.g_count, ${RATING_SQL}
+                      v.g_rating, v.g_count, v.source, v.verified, ${RATING_SQL}
                FROM venues v WHERE ${where.join(' AND ')}`;
   const { results } = await env.DB.prepare(sql).bind(...args).all();
   const venues = filterAndSort(results, { lat, lng, radiusKm, types, q }).map(withParsedFields);
   return json({ centre, radiusKm, venues });
+}
+
+const VENUE_TYPES = ['BAR', 'PUB', 'TODDY_SHOP', 'BEVCO', 'PREMIUM_BEVCO', 'PRIVATE_SHOP', 'RESTAURANT', 'CAFE'];
+const SUGGESTIONS_PER_DAY = 5;
+
+// A signed-in person adds a place they know. It is saved as unverified until someone checks it.
+async function suggestVenue(request, env) {
+  const u = await currentUser(request, env);
+  if (!u) return fail('SIGN_IN', 401);
+  const body = await request.json().catch(() => ({}));
+  const name = String(body.name || '').trim();
+  const type = String(body.type || '');
+  const address = String(body.address || '').trim().slice(0, 160) || null;
+  const lat = parseCoordinate(String(body.lat ?? ''), 8.0, 12.9);
+  const lng = parseCoordinate(String(body.lng ?? ''), 74.8, 77.7);
+  if (name.length < 2 || name.length > 80) return fail('BAD_NAME', 400);
+  if (!VENUE_TYPES.includes(type)) return fail('BAD_TYPE', 400);
+  if (lat === null || lng === null) return fail('OUTSIDE_KERALA', 400);
+  const check = checkMessage(`${name} ${address || ''}`);
+  if (!check.ok) return fail(check.code, 400);
+  const recent = await env.DB.prepare(`SELECT COUNT(*) AS c FROM venues
+      WHERE submitted_by = ? AND created_at >= datetime('now', '-1 day')`).bind(u.id).first();
+  if (recent.c >= SUGGESTIONS_PER_DAY) return fail('TOO_MANY', 429);
+  const dupe = await env.DB.prepare(`SELECT id FROM venues
+      WHERE lower(name) = lower(?) AND ABS(lat - ?) < 0.0003 AND ABS(lng - ?) < 0.0003 LIMIT 1`).bind(name, lat, lng).first();
+  if (dupe) return fail('DUPLICATE', 409);
+  const serves = ['BEVCO', 'PREMIUM_BEVCO', 'PRIVATE_SHOP'].includes(type) ? 'TAKEAWAY' : type === 'CAFE' ? 'UNKNOWN' : 'YES';
+  const row = await env.DB.prepare(`INSERT INTO venues (osm_id, name, type, lat, lng, address, serves_alcohol, amenities, source, verified, submitted_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'user', 0, ?, datetime('now')) RETURNING id`)
+    .bind(`user:${crypto.randomUUID()}`, name, type, lat, lng, address, serves, u.id).first();
+  return json({ ok: true, id: row.id }, 201);
 }
 
 // Turn the JSON text columns into arrays, and never send broken JSON to the browser.
