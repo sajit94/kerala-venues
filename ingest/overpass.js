@@ -19,7 +19,8 @@ area["ISO3166-2"="IN-KL"]->.kl;
   nwr["name"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
   nwr["operator"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
   nwr["brand"~"bevco|beverages corporation|kerala state beverages|consumerfed",i](area.kl);
-  nwr["name"~"toddy|kallu|kalu|shaap",i](area.kl);
+  nwr["name"~"toddy|kallu|kalu|shaap",i]["amenity"](area.kl);
+  nwr["name"~"toddy|kallu|kalu|shaap",i]["shop"](area.kl);
 );
 out center tags;`;
 
@@ -49,9 +50,36 @@ async function fetchOverpass() {
 const fileArg = process.argv.indexOf('--file');
 const data = fileArg > -1 ? JSON.parse(fs.readFileSync(process.argv[fileArg + 1], 'utf8')) : await fetchOverpass();
 
+// Overpass Turbo can export GeoJSON; convert it to the same element shape as raw Overpass JSON.
+function centroidOf(coords) {
+  let sx = 0, sy = 0, n = 0;
+  const walk = (a) => { if (typeof a[0] === 'number') { sx += a[0]; sy += a[1]; n++; } else a.forEach(walk); };
+  walk(coords);
+  return n ? { lat: sy / n, lon: sx / n } : null;
+}
+
+function elementsOf(data) {
+  if (!data.features) return data.elements || [];
+  return data.features.flatMap((f) => {
+    const { '@id': at = f.id || '', '@geometry': _geometry, ...tags } = f.properties || {};
+    const m = /^(node|way|relation)\/(\d+)$/.exec(at);
+    if (!m) return [];
+    const el = { type: m[1], id: Number(m[2]), tags };
+    if (f.geometry?.type === 'Point') {
+      el.lat = f.geometry.coordinates[1];
+      el.lon = f.geometry.coordinates[0];
+    } else {
+      const c = centroidOf(f.geometry?.coordinates || []);
+      if (!c) return [];
+      el.center = c;
+    }
+    return [el];
+  });
+}
+
 const rows = [];
 let skipped = 0;
-for (const el of data.elements || []) {
+for (const el of elementsOf(data)) {
   const r = toRow(el);
   if (r) rows.push(r); else skipped++;
 }

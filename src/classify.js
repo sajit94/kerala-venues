@@ -12,7 +12,7 @@ export function classify(tags = {}) {
     if (TODDY.test(text)) return { type: 'TODDY_SHOP', serves: 'YES' };
     return { type: 'PRIVATE_SHOP', serves: 'TAKEAWAY' };
   }
-  if (TODDY.test(text) && (amenity || shop || tags.name)) return { type: 'TODDY_SHOP', serves: 'YES' };
+  if (TODDY.test(text) && (amenity || shop)) return { type: 'TODDY_SHOP', serves: 'YES' };
   if (amenity === 'pub') return { type: 'PUB', serves: 'YES' };
   if (amenity === 'bar' || amenity === 'biergarten') return { type: 'BAR', serves: 'YES' };
   if (amenity === 'cafe') return { type: 'CAFE', serves: tags.alcohol === 'yes' ? 'YES' : 'NO' };

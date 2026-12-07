@@ -197,9 +197,9 @@ function renderList() {
       : 'No places within 20 km.';
     $('#widen').hidden = state.radiusKm >= 20;
   }
-  $('#list').innerHTML = state.venues.slice(0, state.listLimit).map((venue) => {
+  $('#list').innerHTML = state.venues.slice(0, state.listLimit).map((venue, index) => {
     const type = TYPES[venue.type] || { label: venue.type, group: 'cafes' };
-    return `<li><button class="card" data-id="${esc(venue.id)}" type="button">
+    return `<li style="--i:${Math.min(index, 10)}"><button class="card" data-id="${esc(venue.id)}" type="button">
       <span class="card-top">
         <span class="tag" style="background:${GROUPS[type.group][0]}">${esc(type.label)}</span>
         <span class="distance">${distanceLabel(venue)}</span>

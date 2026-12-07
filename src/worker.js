@@ -75,7 +75,7 @@ async function listVenues(env, url) {
   const lat = useDefaultCentre ? 9.9312 : requestedLat;
   const lng = useDefaultCentre ? 76.2673 : requestedLng;
   const radius = Number(url.searchParams.get('radius'));
-  const radiusKm = [5, 10, 15, 20].includes(radius) ? radius : 15;
+  const radiusKm = [5, 10, 15, 20, 400].includes(radius) ? radius : 15;
   const category = (url.searchParams.get('category') || 'all').trim().toLowerCase();
   const types = CATEGORY_GROUPS[category];
   const q = (url.searchParams.get('q') || '').slice(0, 60).trim();
