@@ -55,7 +55,11 @@ go.onclick = async () => {
       signal: controller.signal,
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.token) throw new Error('Could not start a session. Please try again.');
+    if (!r.ok || !j.token) {
+      throw new Error(j.error === 'SESSION_UNAVAILABLE'
+        ? 'Chat sign-in is not set up on the server yet. You can still browse.'
+        : 'Could not start a session. Please try again.');
+    }
     state.token = j.token;
     state.name = j.name;
     localStorage.setItem('kv_token', j.token);
@@ -612,8 +616,7 @@ function requireSignIn(message) {
   state.name = null;
   localStorage.removeItem('kv_token');
   localStorage.removeItem('kv_name');
-  age.checked = false;
-  consent.checked = false;
+  // Keep the boxes ticked: the person has already confirmed them, so they shouldn't tick again.
   syncGate();
   $('#gate-status').textContent = message;
   gate.classList.remove('hide');

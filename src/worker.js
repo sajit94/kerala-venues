@@ -51,7 +51,7 @@ async function route(request, env) {
 
   if (a === 'health' && m === 'GET') {
     const r = await env.DB.prepare('SELECT COUNT(*) AS c FROM venues').first();
-    return json({ ok: true, venues: r.c });
+    return json({ ok: true, venues: r.c, sessions: Boolean(env.SITE_SECRET) });
   }
   if (a === 'session' && m === 'GET') {
     const u = await currentUser(request, env);
@@ -229,6 +229,10 @@ async function listMessages(env, idStr) {
 async function createGuest(request, env) {
   const { ageConfirmed, consent } = await request.json().catch(() => ({}));
   if (!ageConfirmed || !consent) return fail('AGE_OR_CONSENT_REQUIRED', 400);
+  if (!env.SITE_SECRET) {
+    console.error('SITE_SECRET is not set: guest sessions are unavailable');
+    return fail('SESSION_UNAVAILABLE', 503);
+  }
   for (let i = 0; i < 5; i++) {
     const n = 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000);
     const name = `Traveler_${n}`;
