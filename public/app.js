@@ -42,25 +42,38 @@ function syncGate() { const ok = age.checked && consent.checked; go.disabled = !
 age.onchange = consent.onchange = syncGate;
 go.onclick = async () => {
   const status = $('#gate-status');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
   go.disabled = true;
   go.textContent = 'Checking…';
   status.textContent = '';
   try {
-    const r = await fetch('/api/guest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ageConfirmed: true, consent: true }) });
+    const r = await fetch('/api/guest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ageConfirmed: true, consent: true }),
+      signal: controller.signal,
+    });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.token) throw new Error('Could not start a session. Please try again.');
     state.token = j.token;
     state.name = j.name;
     localStorage.setItem('kv_token', j.token);
     localStorage.setItem('kv_name', j.name);
+    $('#session-status').textContent = '';
     gate.classList.add('hide');
     if (state.currentVenue) {
       $('#msgs').replaceChildren();
       startChat(state.currentVenue);
     }
   } catch (e) {
-    status.textContent = e.message || 'Could not start a session. Please check your connection and try again.';
+    status.textContent = e.name === 'AbortError'
+      ? 'Session setup timed out. You can still browse; chat and reviews need a session.'
+      : (e.message || 'Could not start a session. You can still browse; chat and reviews need a session.');
+    $('#session-status').textContent = 'Guest session unavailable. You can browse places, but chat and reviews need a session.';
+    gate.classList.add('hide');
   } finally {
+    clearTimeout(timeout);
     syncGate();
   }
 };
