@@ -650,3 +650,7 @@ h1 {
     transition: none !important;
   }
 }
+
+a.widen { display: inline-flex; align-items: center; text-decoration: none; color: inherit; }
+.lounge h2, .lounge > p { padding: 0 14px; }
+.lounge h2 { display: flex; gap: .5em; align-items: baseline; flex-wrap: wrap; }

@@ -16,6 +16,8 @@ const fail = (code, status) => json({ error: code }, status);
 const RATING_SQL = `(SELECT ROUND(AVG(stars), 1) FROM reviews r WHERE r.venue_id = v.id) AS u_rating,
                     (SELECT COUNT(*) FROM reviews r WHERE r.venue_id = v.id) AS u_count`;
 
+// Room 0 is the common chat ("the lounge") that everyone shares. Venue rooms use the venue id.
+const LOUNGE_ID = 0;
 const roomFor = (env, venueId) => env.CHAT.get(env.CHAT.idFromName(String(venueId)));
 
 async function presenceOf(env, venueId) {
@@ -58,6 +60,10 @@ async function route(request, env) {
     return u ? json({ id: u.id, name: u.name }) : fail('SIGN_IN', 401);
   }
   if (a === 'ws' && m === 'GET') return connectChat(request, env, url);
+  // Browser map settings. The Ola Maps key is a browser key by design; restrict it to this site's domain in Krutrim Cloud.
+  if (a === 'config' && m === 'GET') return json({ olaKey: env.OLA_MAPS_KEY || null });
+  if (a === 'lounge' && !b && m === 'GET') return json({ online: await presenceOf(env, LOUNGE_ID) });
+  if (a === 'lounge' && b === 'messages' && m === 'GET') return listMessages(env, String(LOUNGE_ID));
 
   if (a === 'venues' && !b && m === 'GET') return listVenues(env, url);
   if (a === 'venues' && !b && m === 'POST') return suggestVenue(request, env);
@@ -274,10 +280,13 @@ async function connectChat(request, env, url) {
   if (request.headers.get('Upgrade') !== 'websocket') return fail('UPGRADE_REQUIRED', 426);
   const u = await readToken(url.searchParams.get('token'), env.SITE_SECRET);
   if (!u) return fail('SIGN_IN', 401);
-  const venueId = Number(url.searchParams.get('venue'));
-  if (!Number.isInteger(venueId) || venueId <= 0) return fail('BAD_VENUE', 400);
-  const exists = await env.DB.prepare('SELECT 1 FROM venues WHERE id = ?').bind(venueId).first();
-  if (!exists) return fail('NOT_FOUND', 404);
+  const lounge = url.searchParams.get('room') === 'lounge';
+  const venueId = lounge ? LOUNGE_ID : Number(url.searchParams.get('venue'));
+  if (!lounge) {
+    if (!Number.isInteger(venueId) || venueId <= 0) return fail('BAD_VENUE', 400);
+    const exists = await env.DB.prepare('SELECT 1 FROM venues WHERE id = ?').bind(venueId).first();
+    if (!exists) return fail('NOT_FOUND', 404);
+  }
 
   const headers = new Headers(request.headers);
   headers.set('X-User-Id', String(u.id));
