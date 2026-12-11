@@ -9,6 +9,9 @@ export class ChatRoom {
     this.ctx = ctx;
     this.env = env;
     this.limiter = new RateLimiter(5, 10_000); // per user, per room; resets if the room hibernates
+    // Keep-alive: browsers send "ping" every 30 s so mobile networks and proxies don't drop idle sockets.
+    // Answered by the runtime without waking the room, so it costs no Durable Object time.
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
   async fetch(req) {

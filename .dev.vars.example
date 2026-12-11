@@ -1,1 +1,3 @@
 SITE_SECRET=change-me-to-a-long-random-string
+# Ola Maps browser key (Krutrim Cloud). Without it the map is hidden; lists and chat still work.
+OLA_MAPS_KEY=

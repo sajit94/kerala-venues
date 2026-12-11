@@ -2,7 +2,8 @@
 
 ## Setup after deploy
 
-In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set `SITE_SECRET` as a secret. Then run the database migration once:
+In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set `SITE_SECRET` and `OLA_MAPS_KEY` as secrets.
+`OLA_MAPS_KEY` is an Ola Maps browser key from Krutrim Cloud; restrict it there to this site's domain. Without it the map is hidden and the list and chat still work. Then run the database migration once:
 
 ```bash
 npx wrangler d1 migrations apply kerala-venues --remote
@@ -14,7 +15,7 @@ Travel guide for bars, pubs, kallu shaaps, BEVCO / Premium BEVCO outlets and caf
 Each venue has ratings, hours, a live chat room and check-in "stamps". Information only: no sales.
 
 **Stack:** Cloudflare Worker (API) + static assets (`public/`) + D1 (SQLite database) +
-Durable Objects (one live chat room per venue) + MapLibre GL JS with OpenFreeMap tiles + Google Places (New) (ratings and hours).
+Durable Objects (one live chat room per venue, plus one common chat "the Lounge" at `#/lounge`) + MapLibre GL JS drawing Ola Maps vector tiles + Google Places (New) (ratings and hours).
 
 ## Finding places near you
 
@@ -79,6 +80,10 @@ D1 edit) and `CLOUDFLARE_ACCOUNT_ID`, and a variable `WORKER_HOST` (for example 
 Pushing to `main` then runs tests, applies migrations and deploys. `SITE_SECRET` is set once with `wrangler secret put`, not in CI.
 
 ## Notes
+
+- **Chat:** each venue has its own room; the Lounge (room 0) is shared by everyone. Browsers ping every 30 s (answered by the
+  runtime without waking the room) and reconnect on their own after a drop, with a back-off up to 30 s.
+- **Ola Maps:** free monthly allowance on prepaid credits, so it cannot bill a card. Each page view loads the style and tiles once.
 
 - **Rate limits:** the chat rate limit is per room in memory, so it resets if a room sleeps. For a hard limit on API calls, add a
   Cloudflare Rate Limiting rule on `/api/*` in the dashboard.

@@ -106,10 +106,31 @@ function circleCoordinates(centre, radiusKm) {
   return ring;
 }
 
-function initMap() {
+// Ola Maps vector style, drawn with MapLibre GL (Ola's own web SDK is built on MapLibre and does the same:
+// it adds api_key to every Ola request except images).
+const OLA_STYLE = 'https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/style.json';
+const olaRequest = (key) => (url, kind) => {
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'api.olamaps.io' && kind !== 'Image' && !u.searchParams.has('api_key')) u.searchParams.set('api_key', key);
+    return { url: u.toString() };
+  } catch {
+    return { url };
+  }
+};
+
+async function initMap() {
+  let key = null;
+  try { key = (await (await fetch('/api/config')).json()).olaKey; } catch { /* handled below */ }
+  if (!key) {
+    $('#map').innerHTML = '<p class="fine" style="padding:2em">The map is switched off until the Ola Maps key is added. The venue list still works.</p>';
+    return;
+  }
   state.map = new maplibregl.Map({
     container: 'map',
-    style: 'https://tiles.openfreemap.org/styles/liberty',
+    style: OLA_STYLE,
+    transformRequest: olaRequest(key),
+    attributionControl: { compact: true, customAttribution: '© <a href="https://maps.olakrutrim.com" target="_blank" rel="noopener">Ola Maps</a>' },
     bounds: KERALA_BOUNDS,
     fitBoundsOptions: { padding: 20 },
     // Keep the view close to Kerala so it can't drift to another part of India.
@@ -417,6 +438,7 @@ const homeView = $('#home-view');
 const venuePage = $('#venue-page');
 
 function closeVenuePage() {
+  stopChatTimers();
   if (state.ws) {
     const ws = state.ws;
     state.ws = null;
@@ -428,7 +450,8 @@ function closeVenuePage() {
 
 function routeFromHash() {
   const match = location.hash.match(/^#\/venue\/(\d+)$/);
-  const venueId = match ? match[1] : null;
+  const lounge = location.hash === '#/lounge';
+  const venueId = lounge ? '0' : match ? match[1] : null;
   const routeKey = venueId ? `venue:${venueId}` : 'home';
   if (state.routeKey === routeKey) {
     if (!venueId && state.map) requestAnimationFrame(() => { state.map.resize(); updateMap(); });
@@ -450,7 +473,7 @@ function routeFromHash() {
   venuePage.hidden = false;
   venuePage.innerHTML = '<p>Loading venue…</p>';
   window.scrollTo(0, 0);
-  loadVenue(venueId);
+  if (lounge) renderLounge(); else loadVenue(venueId);
 }
 
 function backToHome() {
@@ -558,6 +581,24 @@ function renderVenue(v) {
   updateVenueDistance();
   loadReviews(v.id);
   startChat(v);
+}
+
+// The common chat: one room for everyone on the site, on top of each venue's own chat.
+async function renderLounge() {
+  state.currentVenue = null;
+  venuePage.innerHTML = `<button class="venue-back pop" type="button" data-action="back">Back</button>
+    <section class="chat lounge" id="chat">
+      <h2>The Lounge <span class="muted" id="online">… here now</span></h2>
+      <p class="fine">One big table for everyone: plans, tips, "is it a dry day?" questions. Each place also has its own chat.</p>
+      <div class="rules"><b>House rules:</b> be nice. No phone numbers, live locations or sales pitches.</div>
+      <div id="chat-status" class="action-status" role="status" aria-live="polite"></div>
+      <div class="msgs" id="msgs" aria-live="polite"></div><div id="warn"></div>
+      <div class="compose"><input id="msgin" maxlength="500" placeholder="Say hi to everyone" aria-label="Message"><button id="send" class="pop" type="button">Send</button></div>
+    </section>`;
+  fetch('/api/lounge').then((r) => r.json()).then((j) => {
+    if (state.activeVenueId === '0' && $('#online')) $('#online').textContent = `${j.online || 0} here now`;
+  }).catch(() => {});
+  startChat({ id: 0 });
 }
 
 async function loadVenue(id) {
@@ -690,7 +731,24 @@ function addMsg(m) {
   d.append(who, b); box.appendChild(d); box.scrollTop = box.scrollHeight;
 }
 
+// One chat engine for both rooms: a venue's own chat (v.id > 0) and the common lounge (v.id = 0).
+// Reconnects by itself after network drops, and pings every 30 s so idle sockets stay open on mobile.
+var CHAT_ERRORS = {
+  BLOCKED_CONTENT: 'That message is not allowed.', PHONE_NUMBER: 'Nice try. Phone numbers stay out of the chat.',
+  LOCATION_SHARING: 'Nice try. Live locations stay out of the chat.', PROMOTION: 'No sales pitches here.',
+  RATE_LIMIT: 'Slow down, traveller.', MUTED: 'You are muted for a while after reports.', SIGN_IN: 'Please sign in first.',
+  BAD_LENGTH: 'Keep it under 500 characters.'
+};
+function isLounge(v) { return String(v.id) === '0'; }
+var chatTimers = { ping: null, retry: null };
+function stopChatTimers() {
+  clearInterval(chatTimers.ping); clearTimeout(chatTimers.retry);
+  chatTimers = { ping: null, retry: null };
+}
+
 async function startChat(v) {
+  const room = String(v.id);
+  const stillHere = () => state.activeVenueId === room;
   const send = () => {
     const input = $('#msgin');
     const body = input.value.trim();
@@ -715,67 +773,75 @@ async function startChat(v) {
     }
   };
 
-  try {
-    const response = await fetch(`/api/venues/${encodeURIComponent(v.id)}/messages`);
-    if (!response.ok) throw new Error(`Could not load chat history (${response.status}).`);
-    const j = await response.json();
-    if (state.activeVenueId !== String(v.id)) return;
-    j.messages.forEach(addMsg);
-  } catch (error) {
-    if (state.activeVenueId === String(v.id)) setActionStatus('#chat-status', error.message || 'Could not load chat history.', true);
-  }
-  if (state.activeVenueId !== String(v.id)) return;
+  const seen = new Set();
+  const showMsg = (m) => { if (seen.has(m.id)) return; seen.add(m.id); addMsg(m); };
+  const loadHistory = async () => {
+    try {
+      const response = await fetch(isLounge(v) ? '/api/lounge/messages' : `/api/venues/${encodeURIComponent(v.id)}/messages`);
+      if (!response.ok) throw new Error(`Could not load chat history (${response.status}).`);
+      const j = await response.json();
+      if (stillHere()) j.messages.forEach(showMsg);
+    } catch (error) {
+      if (stillHere()) setActionStatus('#chat-status', error.message || 'Could not load chat history.', true);
+    }
+  };
+  await loadHistory();
+  if (!stillHere()) return;
   if (!state.token) {
     setActionStatus('#chat-status', 'Confirm your age and privacy consent to join the chat.');
     return;
   }
   try {
     const session = await fetch('/api/session', { headers: auth() });
-    if (state.activeVenueId !== String(v.id)) return;
+    if (!stillHere()) return;
     if (session.status === 401) {
       requireSignIn('Your session expired. Confirm your age and privacy consent again to continue.');
       return;
     }
     if (!session.ok) throw new Error('Could not verify your session.');
   } catch (error) {
-    if (state.activeVenueId === String(v.id)) {
-      setActionStatus('#chat-status', error.message || 'Could not verify your session. Check your connection and try again.', true);
-    }
+    if (stillHere()) setActionStatus('#chat-status', error.message || 'Could not verify your session. Check your connection and try again.', true);
     return;
   }
 
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/api/ws?venue=${v.id}&token=${encodeURIComponent(state.token)}`);
-  state.ws = ws;
-  setActionStatus('#chat-status', 'Connecting to the chat…');
-  ws.onopen = () => {
-    if (state.activeVenueId === String(v.id) && state.ws === ws) setActionStatus('#chat-status', 'Connected. Say hello!');
+  let attempt = 0;
+  const connect = () => {
+    if (!stillHere() || !state.token) return;
+    stopChatTimers();
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const where = isLounge(v) ? 'room=lounge' : `venue=${encodeURIComponent(v.id)}`;
+    const ws = new WebSocket(`${proto}://${location.host}/api/ws?${where}&token=${encodeURIComponent(state.token)}`);
+    state.ws = ws;
+    setActionStatus('#chat-status', attempt ? 'Reconnecting…' : 'Connecting to the chat…');
+    ws.onopen = () => {
+      if (!stillHere() || state.ws !== ws) return;
+      const reconnected = attempt > 0;
+      attempt = 0;
+      setActionStatus('#chat-status', 'Connected. Say hello!');
+      chatTimers.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+      if (reconnected) loadHistory(); // pick up anything said while we were away
+    };
+    ws.onmessage = (e) => {
+      if (!stillHere() || e.data === 'pong') return;
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === 'msg') { showMsg(m); setActionStatus('#chat-status', ''); }
+      else if (m.t === 'presence' && $('#online')) $('#online').textContent = `${m.online} here now`;
+      else if (m.t === 'removed') document.querySelector(`.msg[data-id="${m.id}"]`)?.remove();
+      else if (m.t === 'error') setActionStatus('#chat-status', CHAT_ERRORS[m.code] || 'Message not sent.', true);
+    };
+    ws.onclose = (e) => {
+      if (!stillHere() || state.ws !== ws) return;
+      state.ws = null;
+      stopChatTimers();
+      if (e.code === 1008 || e.code === 4001) { requireSignIn('Confirm your age and privacy consent again to continue.'); return; }
+      // Back off: 1 s, 2 s, 4 s … up to 30 s. Stops when the person leaves the page.
+      const wait = Math.min(30000, 1000 * 2 ** attempt++);
+      setActionStatus('#chat-status', `Chat disconnected. Reconnecting in ${Math.round(wait / 1000)} s…`, true);
+      chatTimers.retry = setTimeout(connect, wait);
+    };
+    ws.onerror = () => { /* onclose follows and handles the retry */ };
   };
-  ws.onmessage = (e) => {
-    if (state.activeVenueId !== String(v.id)) return;
-    const m = JSON.parse(e.data);
-    if (m.t === 'msg') { addMsg(m); setActionStatus('#chat-status', ''); }
-    else if (m.t === 'presence' && $('#online')) $('#online').textContent = `${m.online} here now`;
-    else if (m.t === 'removed') document.querySelector(`.msg[data-id="${m.id}"]`)?.remove();
-    else if (m.t === 'error') {
-      const message = {
-        BLOCKED_CONTENT: 'That message is not allowed.', PHONE_NUMBER: 'Nice try. Phone numbers stay out of the chat.',
-        LOCATION_SHARING: 'Nice try. Live locations stay out of the chat.', PROMOTION: 'No sales pitches here.',
-        RATE_LIMIT: 'Slow down, traveller.', MUTED: 'You are muted for a while after reports.', SIGN_IN: 'Please sign in first.'
-      }[m.code] || 'Message not sent.';
-      setActionStatus('#chat-status', message, true);
-    }
-  };
-  ws.onclose = (e) => {
-    if (state.activeVenueId !== String(v.id) || state.ws !== ws) return;
-    state.ws = null;
-    setActionStatus('#chat-status', e.code === 1000 ? 'Chat disconnected.' : 'Chat disconnected. Check your connection and try again.', true);
-  };
-  ws.onerror = () => {
-    if (state.activeVenueId === String(v.id) && state.ws === ws) {
-      setActionStatus('#chat-status', 'Could not connect to chat. Check your connection and try again.', true);
-    }
-  };
+  connect();
 }
 
 if (typeof maplibregl !== 'undefined') initMap();
@@ -792,6 +858,7 @@ const SUGGEST_ERRORS = {
 
 function openSuggest() {
   if (!state.token) { $('#location-status').textContent = SUGGEST_ERRORS.SIGN_IN; return; }
+  if (!state.map) { $('#location-status').textContent = 'Adding a place needs the map. It is not available right now.'; return; }
   const c = state.map.getCenter();
   $('#suggest-form').reset();
   $('#suggest-msg').textContent = `This place is added at the map centre (${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}). Move the map there first.`;
