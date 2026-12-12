@@ -92,6 +92,7 @@ async function route(request, env) {
   if (a === 'venues' && c === 'category-report' && m === 'POST') return reportCategory(request, env, b);
   if (a === 'venues' && c === 'messages' && m === 'GET') return listMessages(env, b);
   if (a === 'guest' && m === 'POST') return createGuest(request, env);
+  if (a === 'visit' && m === 'POST') return countVisit(request, env);
   if (a === 'messages' && c === 'report' && m === 'POST') return reportMessage(request, env, b);
 
   return fail('NOT_FOUND', 404);
@@ -437,4 +438,21 @@ async function connectChat(request, env, url) {
   headers.set('X-User-Name', u.name);
   headers.set('X-Venue-Id', String(venueId));
   return roomFor(env, venueId).fetch(new Request('https://room/connect', { headers }));
+}
+
+// Marketing links carry ?ref=<channel> (for example ?ref=reddit). The page reports it once per browser session and
+// we keep only a daily count per channel: no IP, no user id, no location. Read it in D1: SELECT * FROM ref_visits.
+export const cleanRef = (v) => {
+  const ref = String(v ?? '').trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(ref) ? ref : null;
+};
+async function countVisit(request, env) {
+  let body = {};
+  try { body = await request.json(); } catch {}
+  const ref = cleanRef(body.ref);
+  if (!ref) return fail('BAD_REF', 400);
+  const day = new Date().toISOString().slice(0, 10);
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS ref_visits (day TEXT NOT NULL, ref TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, ref))').run();
+  await env.DB.prepare('INSERT INTO ref_visits (day, ref, n) VALUES (?, ?, 1) ON CONFLICT (day, ref) DO UPDATE SET n = n + 1').bind(day, ref).run();
+  return json({ ok: true });
 }
