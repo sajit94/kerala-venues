@@ -255,7 +255,7 @@ function updateMap() {
 
   // Only re-frame the map when the search centre or radius changes. Category and text
   // searches keep the view the user is already looking at.
-  const fitKey = `${state.centre.lat},${state.centre.lng},${state.radiusKm}`;
+  const fitKey = `${state.centre.lat.toFixed(2)},${state.centre.lng.toFixed(2)},${state.radiusKm}`;
   if (fitKey !== state.lastFit) {
     state.lastFit = fitKey;
     const bounds = new maplibregl.LngLatBounds();
@@ -398,25 +398,60 @@ function setDefaultLocation() {
   updateVenueDistance();
 }
 
-function requestLocation() {
+// Live location, like ParkPal: ask once, then follow the person as they move. The "You are here" pin moves with
+// them, and nearby places are searched again after they have moved about 400 m. Coordinates stay in the browser
+// except as the centre of the place search; they are never stored.
+let locationWatch = null;
+let lastSearchedAt = null;
+
+function movedKm(a, b) {
+  if (!a || !b) return Infinity;
+  const r = (d) => d * Math.PI / 180;
+  const x = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+
+function onPosition(position, { recentre = false } = {}) {
+  const { latitude, longitude } = position.coords;
+  if (!isInIndia(latitude, longitude)) {
+    if (state.centre.source !== 'user') {
+      setDefaultLocation();
+      $('#location-status').textContent = "You're outside India. Showing places around Kochi.";
+    }
+    return;
+  }
+  const first = state.centre.source !== 'user';
+  state.centre = { lat: latitude, lng: longitude, source: 'user' };
+  state.centreMarker?.setLngLat([longitude, latitude]);
+  updateVenueDistance();
+  if (first || recentre || movedKm(lastSearchedAt, state.centre) > 0.4) {
+    lastSearchedAt = { ...state.centre };
+    $('#location-status').textContent = `Live location on. Showing places within ${state.radiusKm} km of you.`;
+    searchVenues();
+  }
+  if ((first || recentre) && state.map) state.map.flyTo({ center: [longitude, latitude], zoom: 14 });
+}
+
+function onLocationError(error) {
+  if (state.centre.source === 'user') return; // keep the last known position
+  setDefaultLocation();
+  if (error?.code === 1) {
+    $('#location-status').textContent = 'Location is blocked. Allow location for this site in your browser settings to see places near you. Showing Kochi for now.';
+  }
+}
+
+function requestLocation({ recentre = false } = {}) {
   if (!navigator.geolocation) {
     setDefaultLocation();
     return;
   }
-  $('#location-status').textContent = 'Finding places near you…';
-  navigator.geolocation.getCurrentPosition((position) => {
-    const { latitude, longitude } = position.coords;
-    if (!isInIndia(latitude, longitude)) {
-      // Outside India, the venues are not in range, so show Kochi instead.
-      setDefaultLocation();
-      $('#location-status').textContent = "You're outside India. Showing places around Kochi.";
-      return;
-    }
-    state.centre = { lat: latitude, lng: longitude, source: 'user' };
-    $('#location-status').textContent = `Showing places within ${state.radiusKm} km of you`;
-    searchVenues();
-    updateVenueDistance();
-  }, setDefaultLocation, { enableHighAccuracy: false, timeout: 10000, maximumAge: 0 });
+  $('#location-status').textContent = 'Finding your live location…';
+  navigator.geolocation.getCurrentPosition((p) => onPosition(p, { recentre }), onLocationError,
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+  if (locationWatch === null) {
+    locationWatch = navigator.geolocation.watchPosition((p) => onPosition(p), () => {},
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 15000 });
+  }
 }
 
 async function navigateToVenue(id) {
@@ -464,7 +499,7 @@ $('#radius').addEventListener('change', (e) => {
   if (state.centre.source === 'user') $('#location-status').textContent = `Showing places within ${state.radiusKm} km of you`;
   searchVenues();
 });
-$('#locate').addEventListener('click', requestLocation);
+$('#locate').addEventListener('click', () => requestLocation({ recentre: true }));
 $('#widen').addEventListener('click', () => {
   state.radiusKm = 20;
   $('#radius').value = '20';
