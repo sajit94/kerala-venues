@@ -1,4 +1,4 @@
-// Kerala Venues API on Cloudflare Workers. Static pages are served from public/ by the assets binding.
+// Venues (India-wide) API on Cloudflare Workers. Static pages are served from public/ by the assets binding.
 import { makeToken, readToken } from './auth.js';
 import { verifyCheckIn } from './geofence.js';
 import { checkMessage, AUTO_MUTE_REPORTS, AUTO_MUTE_MS } from './moderation.js';
@@ -195,8 +195,8 @@ async function suggestVenue(request, env) {
   const name = String(body.name || '').trim();
   const type = String(body.type || '');
   const address = String(body.address || '').trim().slice(0, 160) || null;
-  const lat = parseCoordinate(String(body.lat ?? ''), 8.0, 12.9);
-  const lng = parseCoordinate(String(body.lng ?? ''), 74.8, 77.7);
+  const lat = parseCoordinate(String(body.lat ?? ''), 6.5, 35.7);
+  const lng = parseCoordinate(String(body.lng ?? ''), 68.0, 97.5);
   if (name.length < 2 || name.length > 80) return fail('BAD_NAME', 400);
   if (!VENUE_TYPES.includes(type)) return fail('BAD_TYPE', 400);
   if (lat === null || lng === null) return fail('OUTSIDE_KERALA', 400);
@@ -223,8 +223,8 @@ async function saveMapPlace(request, env) {
   const name = String(body.name || '').trim();
   const type = String(body.type || '');
   const address = String(body.address || '').trim().slice(0, 200) || null;
-  const lat = parseCoordinate(String(body.lat ?? ''), 8.0, 12.9);
-  const lng = parseCoordinate(String(body.lng ?? ''), 74.8, 77.7);
+  const lat = parseCoordinate(String(body.lat ?? ''), 6.5, 35.7);
+  const lng = parseCoordinate(String(body.lng ?? ''), 68.0, 97.5);
   if (!/^[\w:.-]{3,120}$/.test(placeId)) return fail('BAD_PLACE', 400);
   if (name.length < 2 || name.length > 100) return fail('BAD_NAME', 400);
   if (!VENUE_TYPES.includes(type)) return fail('BAD_TYPE', 400);

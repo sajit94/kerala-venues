@@ -3,16 +3,17 @@
 // the saved row is matched back by Ola place id so ratings and chat carry over.
 
 export const OLA_QUERIES = {
-  all: [['bar', 'BAR'], ['toddy shop', 'TODDY_SHOP'], ['bevco beverages outlet', 'BEVCO'], ['cafe', 'CAFE']],
+  all: [['bar', 'BAR'], ['pub', 'PUB'], ['cafe', 'CAFE'], ['wine shop', 'PRIVATE_SHOP']],
   bevco: [['bevco beverages outlet', 'BEVCO'], ['premium bevco', 'PREMIUM_BEVCO']],
-  bars: [['bar', 'BAR'], ['pub', 'PUB']],
+  bars: [['bar', 'BAR'], ['pub', 'PUB'], ['brewery', 'PUB'], ['lounge bar', 'BAR']],
   toddy: [['toddy shop', 'TODDY_SHOP'], ['kallu shap', 'TODDY_SHOP']],
   cafes: [['cafe', 'CAFE']],
   restaurants: [['restaurant and bar', 'RESTAURANT']],
-  shops: [['wine shop', 'PRIVATE_SHOP'], ['beer parlour', 'PRIVATE_SHOP']],
+  shops: [['wine shop', 'PRIVATE_SHOP'], ['liquor store', 'PRIVATE_SHOP'], ['beer shop', 'PRIVATE_SHOP']],
 };
 
-const inKerala = (lat, lng) => lat >= 8.0 && lat <= 12.9 && lng >= 74.8 && lng <= 77.7;
+// India's rough extent; places outside it are dropped.
+const inIndia = (lat, lng) => lat >= 6.5 && lat <= 35.7 && lng >= 68.0 && lng <= 97.5;
 
 function distanceKm(lat1, lng1, lat2, lng2) {
   const r = (d) => (d * Math.PI) / 180;
@@ -27,7 +28,7 @@ export function parseOla(json, type) {
     const lat = Number(l?.lat), lng = Number(l?.lng);
     const placeId = p.place_id || p.reference;
     const name = p.name ?? p.structured_formatting?.main_text ?? p.description?.split(',')[0];
-    if (!placeId || !name || !Number.isFinite(lat) || !Number.isFinite(lng) || !inKerala(lat, lng)) return null;
+    if (!placeId || !name || !Number.isFinite(lat) || !Number.isFinite(lng) || !inIndia(lat, lng)) return null;
     return {
       placeId: String(placeId), name: String(name).slice(0, 100), type, lat, lng,
       address: String(p.formatted_address ?? p.vicinity ?? p.description ?? '').slice(0, 200),

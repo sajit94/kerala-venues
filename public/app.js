@@ -25,9 +25,9 @@ const LINGO = {
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const DEFAULT_CENTRE = { lat: 9.9312, lng: 76.2673, source: 'default' };
-// Kerala's extent, as [lng, lat] corners: southwest, then northeast.
-const KERALA_BOUNDS = [[74.8, 8.0], [77.7, 12.9]];
-const isInKerala = (lat, lng) => lat >= 8.0 && lat <= 12.9 && lng >= 74.8 && lng <= 77.7;
+// India's extent, as [lng, lat] corners: southwest, then northeast. The map opens on Kochi until location is known.
+const INDIA_BOUNDS = [[68.0, 6.5], [97.5, 35.7]];
+const isInIndia = (lat, lng) => lat >= 6.5 && lat <= 35.7 && lng >= 68.0 && lng <= 97.5;
 const state = {
   lastFit: null,
   category: 'all', q: '', radiusKm: 15, centre: { ...DEFAULT_CENTRE },
@@ -134,10 +134,10 @@ async function initMap() {
     style: OLA_STYLE,
     transformRequest: olaRequest(key),
     attributionControl: { compact: true, customAttribution: '© <a href="https://maps.olakrutrim.com" target="_blank" rel="noopener">Ola Maps</a>' },
-    bounds: KERALA_BOUNDS,
-    fitBoundsOptions: { padding: 20 },
-    // Keep the view close to Kerala so it can't drift to another part of India.
-    maxBounds: [[73.5, 7.0], [78.5, 13.8]]
+    center: [DEFAULT_CENTRE.lng, DEFAULT_CENTRE.lat],
+    zoom: 11,
+    // Keep the view within India.
+    maxBounds: [[66.0, 5.0], [99.5, 37.5]]
   });
   state.map.addControl(new maplibregl.NavigationControl(), 'top-right');
   // If Ola refuses the key (wrong key, or this site's address isn't on the key's allowed list), say so on the map.
@@ -406,10 +406,10 @@ function requestLocation() {
   $('#location-status').textContent = 'Finding places near you…';
   navigator.geolocation.getCurrentPosition((position) => {
     const { latitude, longitude } = position.coords;
-    if (!isInKerala(latitude, longitude)) {
-      // Outside Kerala, the venues are not in range, so show Kochi instead.
+    if (!isInIndia(latitude, longitude)) {
+      // Outside India, the venues are not in range, so show Kochi instead.
       setDefaultLocation();
-      $('#location-status').textContent = "You're outside Kerala. Showing places around Kochi.";
+      $('#location-status').textContent = "You're outside India. Showing places around Kochi.";
       return;
     }
     state.centre = { lat: latitude, lng: longitude, source: 'user' };
@@ -619,7 +619,7 @@ function renderVenue(v) {
       <a class="btn teal pop" href="${esc(directions.href)}" target="_blank" rel="noopener">Take me</a>
       <button class="btn lime pop" type="button" data-action="chat">Join the chat</button>
     </div>
-    <div class="dry"><b>Dry day alert.</b> Kerala sometimes goes bone dry and hours change. Check before you trek.</div>
+    <div class="dry"><b>Dry day alert.</b> States have dry days and hours change. Check before you trek.</div>
     <section class="chat" id="chat">
       <h3>The Table <span class="muted" id="online">${v.online || 0} here now</span></h3>
       <div class="rules"><b>House rules:</b> be nice. No phone numbers, live locations or sales pitches.</div>
@@ -912,7 +912,7 @@ const SUGGEST_ERRORS = {
   SIGN_IN: 'Tick the age and privacy boxes first (refresh to see them).',
   DUPLICATE: 'That place is already listed here.',
   TOO_MANY: 'You have added enough places today. Try again tomorrow.',
-  OUTSIDE_KERALA: 'Move the map inside Kerala first.',
+  OUTSIDE_KERALA: 'Move the map inside India first.',
   BAD_NAME: 'Give the place a name of 2 to 80 characters.',
 };
 
