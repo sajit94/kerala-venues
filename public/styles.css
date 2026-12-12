@@ -654,3 +654,5 @@ h1 {
 a.widen { display: inline-flex; align-items: center; text-decoration: none; color: inherit; }
 .lounge h2, .lounge > p { padding: 0 14px; }
 .lounge h2 { display: flex; gap: .5em; align-items: baseline; flex-wrap: wrap; }
+.map-msg { position: absolute; left: 12px; right: 12px; top: 12px; z-index: 5; background: #fff; border: 2px solid var(--ink, #1B1B2F); border-radius: 10px; padding: .6em .8em; }
+#map { position: relative; }

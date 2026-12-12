@@ -26,6 +26,9 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatRoom"] }],
 
+  // Keep variables and secrets added in the Cloudflare dashboard when Git deploys run (OLA_MAPS_KEY, SITE_SECRET).
+  "keep_vars": true,
+
   // Secret (never commit): run once per environment
   //   npx wrangler secret put SITE_SECRET
 }

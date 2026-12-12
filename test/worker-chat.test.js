@@ -38,3 +38,12 @@ test('a venue chat still rejects venue 0 when asked for by venue id', async () =
   }), { SITE_SECRET: SECRET });
   assert.equal(res.status, 400);
 });
+
+test('a map place with a bad id or outside Kerala is refused', async () => {
+  const post = (body) => worker.fetch(new Request('https://example.test/api/venues/from-map', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }), {});
+  assert.equal((await post({ placeId: 'x', name: 'Bar', type: 'BAR', lat: 9.9, lng: 76.2 })).status, 400);
+  assert.equal((await post({ placeId: 'ola_123', name: 'Bar', type: 'BAR', lat: 19.0, lng: 72.8 })).status, 400);
+  assert.equal((await post({ placeId: 'ola_123', name: 'Bar', type: 'NOPE', lat: 9.9, lng: 76.2 })).status, 400);
+});
