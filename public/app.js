@@ -732,6 +732,10 @@ async function loadVenue(id) {
     const from = state.detailFrom && String(state.detailFrom.id) === String(id) ? state.detailFrom : null;
     const c = classifyVenue({ name: row.name, address: row.address, dbType: row.type });
     const v = { ...row, ...(from ? { cats: from.cats, primary: from.primary, ambiguous: from.ambiguous, types: from.types, open_now: from.open_now, price_level: from.price_level, placeId: from.placeId, g_rating: row.g_rating ?? from.g_rating, g_count: row.g_count ?? from.g_count, key: from.key } : { cats: c.cats, primary: c.primary || TYPE_TO_CAT[row.type], ambiguous: c.ambiguous, key: row.osm_id?.startsWith('ola:') ? `p:${row.osm_id.slice(4)}` : `id:${row.id}` }) };
+    if (row.category_fix && CATEGORY[row.category_fix]) {
+      v.cats = [{ id: row.category_fix, score: 1, conf: 'manual' }, ...(v.cats || []).filter((x) => x.id !== row.category_fix && CATEGORY[x.id].dbType !== CATEGORY[row.category_fix].dbType).slice(0, 2)];
+      v.primary = row.category_fix; v.ambiguous = false;
+    }
     v.dist = distanceOf(v);
     state.currentVenue = v;
     renderVenue(v);
@@ -802,7 +806,7 @@ function renderVenue(v) {
         <h1>${esc(v.name)}</h1>
         ${v.name_ml ? `<p class="ml">${esc(v.name_ml)}</p>` : ''}
         <p class="sub">${esc([...new Set([city, st].filter(Boolean))].join(', ') || locality(v))}</p>
-        ${v.ambiguous ? '<p class="flag">The category comes from the Ola Maps search and is not confirmed. Spot a mistake? Say so in the chat below.</p>' : ''}
+        ${v.ambiguous ? '<p class="flag">The category comes from the Ola Maps search and is not confirmed. Spot a mistake? Use "Wrong category?" below.</p>' : ''}
       </div>
       ${ratingRows ? `<div class="stats">${ratingRows}</div>` : ''}
       <div class="cta">
@@ -815,6 +819,13 @@ function renderVenue(v) {
         ${missing.length ? `<p class="fine">Not listed: ${missing.join(', ')}. Call ahead or check locally.</p>` : ''}
         ${(v.amenities || []).length ? `<h3>Facilities</h3><div class="badges">${v.amenities.map((a) => `<span class="badge muted">${esc(a)}</span>`).join('')}</div>` : ''}
         <p class="fine">Source: ${esc(source)}.</p>
+        <details class="fix"><summary>Wrong category?</summary>
+          <form id="fixform" class="fix-row">
+            <select id="fix-cat" aria-label="Right category">${REAL_CATEGORIES.map((c) => `<option value="${c.id}"${c.id === v.primary ? ' selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select>
+            <button class="btn sm" type="submit">Suggest</button>
+          </form>
+          <p class="fine" id="fix-status" role="status" aria-live="polite">When ${3} travellers agree, the label changes for everyone.</p>
+        </details>
       </section>
       ${LINGO[v.primary] ? `<section class="vp-card lingo"><h2>About ${esc(cat.label.toLowerCase())}</h2><p>${esc(LINGO[v.primary])}</p><p class="fine">General information, not specific to this place. We don't list menus, stock or prices we can't verify.</p></section>` : ''}
       <div class="dry"><b>Dry days and timings vary by state.</b> Check before you go. Legal age only. Never drink and drive.</div>
@@ -888,7 +899,16 @@ venuePage.addEventListener('click', async (e) => {
   }
   if (e.target.closest('#stamp') && v) checkIn(v.id);
 });
-venuePage.addEventListener('submit', (e) => {
+venuePage.addEventListener('submit', async (e) => {
+  if (e.target.id === 'fixform' && state.currentVenue) {
+    e.preventDefault();
+    if (!state.token) return requireSignIn('Confirm your age and privacy consent to suggest a category.');
+    const r = await fetch(`/api/venues/${encodeURIComponent(state.currentVenue.id)}/category-report`, { method: 'POST', headers: auth(), body: JSON.stringify({ suggested: $('#fix-cat').value }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) return requireSignIn('Your session expired. Confirm again to suggest a category.');
+    $('#fix-status').textContent = r.ok ? (j.corrected ? 'Thanks. Enough travellers agreed, so the label is now corrected.' : 'Thanks. Your suggestion is saved.') : 'Could not save that. Try again.';
+    return;
+  }
   if (e.target.id !== 'revform' || !state.currentVenue) return;
   e.preventDefault(); postReview(state.currentVenue.id);
 });

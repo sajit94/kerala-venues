@@ -246,3 +246,6 @@ body.detail-open .app { visibility:hidden }
   .panel-head, .panel-body { padding-left:max(18px, calc((100% - 1280px) / 2)); padding-right:max(18px, calc((100% - 1280px) / 2)) }
 }
 @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important } }
+
+.fix { margin-top:10px } .fix summary { cursor:pointer; color:var(--mute); font-size:13px; font-weight:600 }
+.fix-row { display:flex; gap:8px; margin-top:8px } .fix-row select { flex:1 }

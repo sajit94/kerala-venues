@@ -4,7 +4,7 @@ import { verifyCheckIn } from './geofence.js';
 import { checkMessage, AUTO_MUTE_REPORTS, AUTO_MUTE_MS } from './moderation.js';
 import { bboxFor, CATEGORY_GROUPS, filterAndSort } from './search.js';
 import { olaPlaces, snapView, inIndia, LEGACY_CATEGORY } from './places.js';
-import { CATEGORY, DEFAULT_CATS, TYPE_TO_CAT, VENUE_TYPES, classifyVenue } from '../public/categories.js';
+import { CATEGORY, DEFAULT_CATS, TYPE_TO_CAT, VENUE_TYPES, classifyVenue, isPremiumBevco } from '../public/categories.js';
 
 export { ChatRoom } from './chat-room.js';
 
@@ -89,6 +89,7 @@ async function route(request, env) {
   if (a === 'venues' && c === 'reviews' && m === 'GET') return listReviews(env, b);
   if (a === 'venues' && c === 'reviews' && m === 'POST') return postReview(request, env, b);
   if (a === 'venues' && c === 'check-in' && m === 'POST') return checkIn(request, env, b);
+  if (a === 'venues' && c === 'category-report' && m === 'POST') return reportCategory(request, env, b);
   if (a === 'venues' && c === 'messages' && m === 'GET') return listMessages(env, b);
   if (a === 'guest' && m === 'POST') return createGuest(request, env);
   if (a === 'messages' && c === 'report' && m === 'POST') return reportMessage(request, env, b);
@@ -290,7 +291,43 @@ async function getVenue(env, idStr) {
   const visited = await env.DB.prepare('SELECT COUNT(DISTINCT user_id) AS c FROM check_ins WHERE venue_id = ?').bind(id).first();
   v.visited = visited.c;
   v.online = await presenceOf(env, id);
+  v.category_fix = await categoryFix(env, id);
   return json(v);
+}
+
+// Community category corrections: CATEGORY_FIX_VOTES matching reports set the venue's category.
+const CATEGORY_FIX_VOTES = 3; // not exported: Workers only allow handler exports from the entry module
+async function categoryFix(env, id) {
+  try {
+    const r = await env.DB.prepare(`SELECT suggested, COUNT(*) AS c FROM category_reports WHERE venue_id = ?
+        GROUP BY suggested ORDER BY c DESC LIMIT 1`).bind(id).first();
+    return r && r.c >= CATEGORY_FIX_VOTES ? r.suggested : null;
+  } catch {
+    return null; // table not created yet: no corrections
+  }
+}
+
+async function reportCategory(request, env, idStr) {
+  const u = await currentUser(request, env);
+  if (!u) return fail('SIGN_IN', 401);
+  const id = Number(idStr);
+  if (!Number.isInteger(id) || id <= 0) return fail('NOT_FOUND', 404);
+  const { suggested } = await request.json().catch(() => ({}));
+  const cat = CATEGORY[String(suggested || '')];
+  if (!cat || cat.virtual) return fail('BAD_CATEGORY', 400);
+  const venue = await env.DB.prepare('SELECT id FROM venues WHERE id = ?').bind(id).first();
+  if (!venue) return fail('NOT_FOUND', 404);
+  await env.DB.prepare(`INSERT INTO category_reports (venue_id, user_id, suggested, ts) VALUES (?, ?, ?, ?)
+      ON CONFLICT(venue_id, user_id) DO UPDATE SET suggested = excluded.suggested, ts = excluded.ts`)
+    .bind(id, u.id, cat.id, Date.now()).run();
+  const fix = await categoryFix(env, id);
+  if (fix && CATEGORY[fix]) {
+    let type = CATEGORY[fix].dbType;
+    const row = await env.DB.prepare('SELECT name FROM venues WHERE id = ?').bind(id).first();
+    if (type === 'BEVCO' && isPremiumBevco(row?.name)) type = 'PREMIUM_BEVCO';
+    await env.DB.prepare('UPDATE venues SET type = ? WHERE id = ?').bind(type, id).run();
+  }
+  return json({ ok: true, corrected: fix }, 201);
 }
 
 async function listReviews(env, idStr) {
