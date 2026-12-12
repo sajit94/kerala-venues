@@ -106,20 +106,11 @@ function circleCoordinates(centre, radiusKm) {
   return ring;
 }
 
-// Ola Maps vector style, drawn with MapLibre GL (Ola's own web SDK is built on MapLibre and does the same:
-// it adds api_key to every Ola request except images).
+// Ola Maps, drawn with Ola's own web SDK (the same setup ParkPal uses, which loads fully with this key).
+// The SDK is MapLibre underneath; it attaches the key to every map request itself.
 const OLA_STYLE = 'https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/style.json';
-const olaRequest = (key) => (url, kind) => {
-  // Same rule as Ola's own SDK: every map request except images carries the key. Ola serves the style, tiles,
-  // fonts and sprites from more than one address, so matching only api.olamaps.io left parts of the map blank.
-  try {
-    const u = new URL(url, location.href);
-    if (u.origin !== location.origin && kind !== 'Image' && !u.searchParams.has('api_key')) u.searchParams.set('api_key', key);
-    return { url: u.toString() };
-  } catch {
-    return { url };
-  }
-};
+let olaMaps = null; // the SDK object; makes markers, popups and controls that belong to its own MapLibre copy
+const mapReady = typeof window.OlaMaps === 'function';
 
 // Map settings from the Worker (the Ola key). Fetched once; the map and the Ola place search both wait for it.
 const configReady = fetch('/api/config').then((r) => r.json()).then((j) => { state.olaKey = j.olaKey || null; return j; })
@@ -131,17 +122,16 @@ async function initMap() {
     $('#map').innerHTML = '<p class="fine" style="padding:2em">The map is switched off until the Ola Maps key is added. The venue list still works.</p>';
     return;
   }
-  state.map = new maplibregl.Map({
+  olaMaps = new window.OlaMaps({ apiKey: key });
+  state.map = await olaMaps.init({
     container: 'map',
     style: OLA_STYLE,
-    transformRequest: olaRequest(key),
-    attributionControl: { compact: true, customAttribution: '© <a href="https://maps.olakrutrim.com" target="_blank" rel="noopener">Ola Maps</a>' },
     center: [DEFAULT_CENTRE.lng, DEFAULT_CENTRE.lat],
     zoom: 11,
     // Keep the view within India.
     maxBounds: [[66.0, 5.0], [99.5, 37.5]]
   });
-  state.map.addControl(new maplibregl.NavigationControl(), 'top-right');
+  state.map.addControl(olaMaps.addNavigationControls({ showCompass: false }), 'top-right');
   // If Ola refuses the key (wrong key, or this site's address isn't on the key's allowed list), say so on the map.
   let lastMapError = '';
   setTimeout(() => {
@@ -194,9 +184,9 @@ async function initMap() {
 }
 
 function showPreview(venue, lngLat) {
-  if (!state.map || typeof maplibregl === 'undefined') return;
+  if (!state.map || !olaMaps) return;
   if (!state.popup) {
-    state.popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 22, maxWidth: '260px', className: 'venue-preview' });
+    state.popup = olaMaps.addPopup({ closeButton: false, closeOnClick: false, offset: 22, maxWidth: '260px', className: 'venue-preview' });
   }
   state.popup.setLngLat(lngLat).setHTML(previewHtml(venue)).addTo(state.map);
 }
@@ -252,7 +242,7 @@ function updateMap() {
     element.setAttribute('role', 'button');
     element.setAttribute('aria-label', `${venue.name}, open details`);
     element.addEventListener('keydown', (e) => { if (e.key === 'Enter') navigateToVenue(venue.id); });
-    const marker = new maplibregl.Marker({ element }).setLngLat(lngLat).addTo(state.map);
+    const marker = olaMaps.addMarker({ element }).setLngLat(lngLat).addTo(state.map);
     state.markers.set(String(venue.id), marker);
   }
 
@@ -263,7 +253,7 @@ function updateMap() {
   const centreLabel = document.createElement('span');
   centreLabel.textContent = 'You are here';
   centreElement.appendChild(centreLabel);
-  state.centreMarker = new maplibregl.Marker({ element: centreElement, anchor: 'bottom' })
+  state.centreMarker = olaMaps.addMarker({ element: centreElement, anchor: 'bottom' })
     .setLngLat([state.centre.lng, state.centre.lat])
     .addTo(state.map);
 
@@ -272,9 +262,8 @@ function updateMap() {
   const fitKey = `${state.centre.lat.toFixed(2)},${state.centre.lng.toFixed(2)},${state.radiusKm}`;
   if (fitKey !== state.lastFit) {
     state.lastFit = fitKey;
-    const bounds = new maplibregl.LngLatBounds();
-    ring.forEach((point) => bounds.extend(point));
-    state.map.fitBounds(bounds, { padding: 48 });
+    const lngs = ring.map((p) => p[0]), lats = ring.map((p) => p[1]);
+    state.map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { padding: 48 });
   }
 }
 
@@ -953,7 +942,7 @@ async function startChat(v) {
   connect();
 }
 
-if (typeof maplibregl !== 'undefined') initMap();
+if (mapReady) initMap().catch((err) => { console.error('Map failed', err); $('#map').innerHTML = '<p class="fine" style="padding:2em">The map could not load. The venue list still works.</p>'; });
 else $('#map').innerHTML = '<p class="fine" style="padding:2em">The map could not load. The venue list still works.</p>';
 searchVenues();
 // Community suggestions: a person adds a place at the map centre. It shows as "not yet checked".
