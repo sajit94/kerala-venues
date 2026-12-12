@@ -25,9 +25,9 @@ const LINGO = {
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const DEFAULT_CENTRE = { lat: 9.9312, lng: 76.2673, source: 'default' };
-// Kerala's extent, as [lng, lat] corners: southwest, then northeast.
-const KERALA_BOUNDS = [[74.8, 8.0], [77.7, 12.9]];
-const isInKerala = (lat, lng) => lat >= 8.0 && lat <= 12.9 && lng >= 74.8 && lng <= 77.7;
+// India's extent, as [lng, lat] corners: southwest, then northeast. The map opens on Kochi until location is known.
+const INDIA_BOUNDS = [[68.0, 6.5], [97.5, 35.7]];
+const isInIndia = (lat, lng) => lat >= 6.5 && lat <= 35.7 && lng >= 68.0 && lng <= 97.5;
 const state = {
   lastFit: null,
   category: 'all', q: '', radiusKm: 15, centre: { ...DEFAULT_CENTRE },
@@ -134,15 +134,25 @@ async function initMap() {
     style: OLA_STYLE,
     transformRequest: olaRequest(key),
     attributionControl: { compact: true, customAttribution: '© <a href="https://maps.olakrutrim.com" target="_blank" rel="noopener">Ola Maps</a>' },
-    bounds: KERALA_BOUNDS,
-    fitBoundsOptions: { padding: 20 },
-    // Keep the view close to Kerala so it can't drift to another part of India.
-    maxBounds: [[73.5, 7.0], [78.5, 13.8]]
+    center: [DEFAULT_CENTRE.lng, DEFAULT_CENTRE.lat],
+    zoom: 11,
+    // Keep the view within India.
+    maxBounds: [[66.0, 5.0], [99.5, 37.5]]
   });
   state.map.addControl(new maplibregl.NavigationControl(), 'top-right');
   // If Ola refuses the key (wrong key, or this site's address isn't on the key's allowed list), say so on the map.
+  let lastMapError = '';
+  setTimeout(() => {
+    if (state.mapLoaded || $('#map-msg')) return;
+    const msg = document.createElement('p');
+    msg.id = 'map-msg'; msg.className = 'fine map-msg';
+    msg.textContent = `The Ola map did not load. ${lastMapError || 'No error was reported; check your connection.'}`;
+    $('#map').append(msg);
+  }, 12000);
   state.map.on('error', (e) => {
     const status = e?.error?.status;
+    lastMapError = `${status ? `Error ${status}` : 'Error'}: ${e?.error?.message || 'unknown'}`.slice(0, 200);
+    console.error('Map error', e?.error);
     if (state.mapLoaded || !(status === 401 || status === 403)) return;
     $('#map-msg')?.remove();
     const msg = document.createElement('p');
@@ -245,7 +255,7 @@ function updateMap() {
 
   // Only re-frame the map when the search centre or radius changes. Category and text
   // searches keep the view the user is already looking at.
-  const fitKey = `${state.centre.lat},${state.centre.lng},${state.radiusKm}`;
+  const fitKey = `${state.centre.lat.toFixed(2)},${state.centre.lng.toFixed(2)},${state.radiusKm}`;
   if (fitKey !== state.lastFit) {
     state.lastFit = fitKey;
     const bounds = new maplibregl.LngLatBounds();
@@ -299,7 +309,7 @@ function hoursSummary(venue) {
 function cardDetails(venue) {
   const facts = [];
   if (venue.source === 'user' && !venue.verified) facts.push('<span class="fact">Added by a user, not yet checked</span>');
-  if (String(venue.source).startsWith('ola')) facts.push('<span class="fact">From Ola Maps</span>');
+  if (String(venue.source).startsWith('ola')) facts.push('<span class="fact">Ola Maps</span>');
   const rating = ratingLabel(venue);
   if (rating) facts.push(`<span class="fact fact-rating">${esc(rating)}</span>`);
   const hours = hoursSummary(venue);
@@ -337,92 +347,34 @@ async function searchVenues() {
     params.set('lat', String(state.centre.lat));
     params.set('lng', String(state.centre.lng));
   }
-  $('#count').textContent = 'Finding nearby places…';
+  $('#count').textContent = 'Finding nearby places on Ola Maps…';
   try {
-    const response = await fetch(`/api/venues?${params}`);
-    if (!response.ok) throw new Error(`Venue search failed: ${response.status}`);
-    const result = await response.json();
+    // Venues come from Ola Maps (via the Worker), plus places travellers added.
+    const response = await fetch(`/api/places?${params}`);
+    const result = await response.json().catch(() => ({}));
     if (searchId !== state.searchId) return;
+    if (!response.ok) {
+      const why = result.error === 'NO_MAP_KEY'
+        ? 'Places come from Ola Maps, and the Ola Maps key is not set on this site yet.'
+        : result.error === 'OLA_ERROR'
+          ? `Ola Maps refused the search (error ${result.olaStatus || 'unknown'}). ${[401, 403].includes(result.olaStatus) ? `Check the key and add ${location.host} to its allowed domains in Krutrim Cloud.` : 'Try again in a moment.'}`
+          : `Could not load places (${response.status}). Try again in a moment.`;
+      state.venues = [];
+      renderList();
+      $('#count').textContent = why;
+      console.error('Place search failed', result);
+      return;
+    }
     state.centre = result.centre;
     state.venues = result.venues;
     state.radiusKm = result.radiusKm;
     state.listLimit = 50;
     renderList();
     updateMap();
-    addMapPlaces(searchId);
   } catch (error) {
     if (searchId === state.searchId) $('#count').textContent = 'Could not load places. Try again in a moment.';
     console.error(error);
   }
-}
-
-// ---------- places from Ola Maps ----------
-// Adds places Ola Maps knows about that are not in our list yet. Each search is a few Ola Text Search calls
-// (free allowance), only when the map key is set. Opening one saves it, so it gets a page and a chat.
-const OLA_QUERIES = {
-  all: [['bar', 'BAR'], ['toddy shop', 'TODDY_SHOP'], ['bevco beverages outlet', 'BEVCO'], ['cafe', 'CAFE']],
-  bevco: [['bevco beverages outlet', 'BEVCO']],
-  bars: [['bar', 'BAR'], ['pub', 'PUB']],
-  toddy: [['toddy shop', 'TODDY_SHOP']],
-  cafes: [['cafe', 'CAFE']],
-  restaurants: [['restaurant and bar', 'RESTAURANT']],
-  shops: [['wine shop', 'PRIVATE_SHOP'], ['beer parlour', 'PRIVATE_SHOP']]
-};
-
-function olaPoint(p) {
-  const l = p.geometry?.location ?? p.location ?? null;
-  return l && Number.isFinite(+l.lat) && Number.isFinite(+l.lng) ? { lat: +l.lat, lng: +l.lng } : null;
-}
-
-async function olaTextSearch(input, type) {
-  const c = state.centre;
-  const params = new URLSearchParams({
-    input, location: `${c.lat},${c.lng}`, radius: String(Math.min(state.radiusKm, 50) * 1000), size: '20', api_key: state.olaKey
-  });
-  const r = await fetch(`https://api.olamaps.io/places/v1/textsearch?${params}`);
-  if (!r.ok) throw new Error(`Ola search ${r.status}`);
-  const j = await r.json();
-  return (j.predictions ?? j.results ?? []).map((p) => {
-    const pt = olaPoint(p);
-    const name = p.name ?? p.structured_formatting?.main_text ?? p.description?.split(',')[0];
-    if (!pt || !name || !isInKerala(pt.lat, pt.lng) || !(p.place_id || p.reference)) return null;
-    return {
-      id: `ola:${p.place_id || p.reference}`, placeId: String(p.place_id || p.reference), source: 'ola', name, type,
-      lat: pt.lat, lng: pt.lng, address: p.formatted_address ?? p.vicinity ?? p.description ?? '', amenities: [],
-      g_rating: p.rating ?? null
-    };
-  }).filter(Boolean);
-}
-
-async function addMapPlaces(searchId) {
-  await configReady;
-  if (!state.olaKey || searchId !== state.searchId) return;
-  const queries = state.q ? [[state.q, (OLA_QUERIES[state.category] || OLA_QUERIES.all)[0][1]]] : (OLA_QUERIES[state.category] || []);
-  if (!queries.length) return;
-  const results = await Promise.allSettled(queries.map(([q, type]) => olaTextSearch(q, type)));
-  if (searchId !== state.searchId) return;
-  const failed = results.filter((r) => r.status === 'rejected');
-  if (failed.length) console.warn('Ola place search failed', failed.map((r) => r.reason?.message));
-  const near = (a, b, metres) => Math.abs(a.lat - b.lat) < metres / 111000 && Math.abs(a.lng - b.lng) < metres / 105000;
-  const same = (a, b) => a.name.toLowerCase().split(' ')[0] === String(b.name).toLowerCase().split(' ')[0];
-  const known = state.venues.filter(hasCoordinates).map((v) => ({ ...v, lat: Number(v.lat), lng: Number(v.lng) }));
-  const seen = new Set(state.venues.map((v) => String(v.id)));
-  const added = [];
-  for (const r of results) {
-    if (r.status !== 'fulfilled') continue;
-    for (const p of r.value) {
-      if (seen.has(p.id) || seen.has(`ola:${p.placeId}`)) continue;
-      if (known.some((v) => near(v, p, 40) || (near(v, p, 300) && same(p, v)))) continue;
-      const d = distanceFromCentre(p);
-      if (d === null || d > state.radiusKm) continue;
-      p.distance_km = Number(d.toFixed(1));
-      seen.add(p.id); added.push(p);
-    }
-  }
-  if (!added.length) return;
-  state.venues = [...state.venues, ...added].sort((a, b) => (a.distance_km ?? 1e9) - (b.distance_km ?? 1e9));
-  renderList();
-  updateMap();
 }
 
 // An Ola place gets saved the first time it is opened, then it behaves like any other venue.
@@ -446,25 +398,60 @@ function setDefaultLocation() {
   updateVenueDistance();
 }
 
-function requestLocation() {
+// Live location, like ParkPal: ask once, then follow the person as they move. The "You are here" pin moves with
+// them, and nearby places are searched again after they have moved about 400 m. Coordinates stay in the browser
+// except as the centre of the place search; they are never stored.
+let locationWatch = null;
+let lastSearchedAt = null;
+
+function movedKm(a, b) {
+  if (!a || !b) return Infinity;
+  const r = (d) => d * Math.PI / 180;
+  const x = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+
+function onPosition(position, { recentre = false } = {}) {
+  const { latitude, longitude } = position.coords;
+  if (!isInIndia(latitude, longitude)) {
+    if (state.centre.source !== 'user') {
+      setDefaultLocation();
+      $('#location-status').textContent = "You're outside India. Showing places around Kochi.";
+    }
+    return;
+  }
+  const first = state.centre.source !== 'user';
+  state.centre = { lat: latitude, lng: longitude, source: 'user' };
+  state.centreMarker?.setLngLat([longitude, latitude]);
+  updateVenueDistance();
+  if (first || recentre || movedKm(lastSearchedAt, state.centre) > 0.4) {
+    lastSearchedAt = { ...state.centre };
+    $('#location-status').textContent = `Live location on. Showing places within ${state.radiusKm} km of you.`;
+    searchVenues();
+  }
+  if ((first || recentre) && state.map) state.map.flyTo({ center: [longitude, latitude], zoom: 14 });
+}
+
+function onLocationError(error) {
+  if (state.centre.source === 'user') return; // keep the last known position
+  setDefaultLocation();
+  if (error?.code === 1) {
+    $('#location-status').textContent = 'Location is blocked. Allow location for this site in your browser settings to see places near you. Showing Kochi for now.';
+  }
+}
+
+function requestLocation({ recentre = false } = {}) {
   if (!navigator.geolocation) {
     setDefaultLocation();
     return;
   }
-  $('#location-status').textContent = 'Finding places near you…';
-  navigator.geolocation.getCurrentPosition((position) => {
-    const { latitude, longitude } = position.coords;
-    if (!isInKerala(latitude, longitude)) {
-      // Outside Kerala, the venues are not in range, so show Kochi instead.
-      setDefaultLocation();
-      $('#location-status').textContent = "You're outside Kerala. Showing places around Kochi.";
-      return;
-    }
-    state.centre = { lat: latitude, lng: longitude, source: 'user' };
-    $('#location-status').textContent = `Showing places within ${state.radiusKm} km of you`;
-    searchVenues();
-    updateVenueDistance();
-  }, setDefaultLocation, { enableHighAccuracy: false, timeout: 10000, maximumAge: 0 });
+  $('#location-status').textContent = 'Finding your live location…';
+  navigator.geolocation.getCurrentPosition((p) => onPosition(p, { recentre }), onLocationError,
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+  if (locationWatch === null) {
+    locationWatch = navigator.geolocation.watchPosition((p) => onPosition(p), () => {},
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 15000 });
+  }
 }
 
 async function navigateToVenue(id) {
@@ -512,7 +499,7 @@ $('#radius').addEventListener('change', (e) => {
   if (state.centre.source === 'user') $('#location-status').textContent = `Showing places within ${state.radiusKm} km of you`;
   searchVenues();
 });
-$('#locate').addEventListener('click', requestLocation);
+$('#locate').addEventListener('click', () => requestLocation({ recentre: true }));
 $('#widen').addEventListener('click', () => {
   state.radiusKm = 20;
   $('#radius').value = '20';
@@ -667,7 +654,7 @@ function renderVenue(v) {
       <a class="btn teal pop" href="${esc(directions.href)}" target="_blank" rel="noopener">Take me</a>
       <button class="btn lime pop" type="button" data-action="chat">Join the chat</button>
     </div>
-    <div class="dry"><b>Dry day alert.</b> Kerala sometimes goes bone dry and hours change. Check before you trek.</div>
+    <div class="dry"><b>Dry day alert.</b> States have dry days and hours change. Check before you trek.</div>
     <section class="chat" id="chat">
       <h3>The Table <span class="muted" id="online">${v.online || 0} here now</span></h3>
       <div class="rules"><b>House rules:</b> be nice. No phone numbers, live locations or sales pitches.</div>
@@ -960,7 +947,7 @@ const SUGGEST_ERRORS = {
   SIGN_IN: 'Tick the age and privacy boxes first (refresh to see them).',
   DUPLICATE: 'That place is already listed here.',
   TOO_MANY: 'You have added enough places today. Try again tomorrow.',
-  OUTSIDE_KERALA: 'Move the map inside Kerala first.',
+  OUTSIDE_KERALA: 'Move the map inside India first.',
   BAD_NAME: 'Give the place a name of 2 to 80 characters.',
 };
 

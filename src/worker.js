@@ -1,8 +1,9 @@
-// Kerala Venues API on Cloudflare Workers. Static pages are served from public/ by the assets binding.
+// Venues (India-wide) API on Cloudflare Workers. Static pages are served from public/ by the assets binding.
 import { makeToken, readToken } from './auth.js';
 import { verifyCheckIn } from './geofence.js';
 import { checkMessage, AUTO_MUTE_REPORTS, AUTO_MUTE_MS } from './moderation.js';
 import { bboxFor, CATEGORY_GROUPS, filterAndSort } from './search.js';
+import { olaPlaces } from './places.js';
 
 export { ChatRoom } from './chat-room.js';
 
@@ -79,6 +80,7 @@ async function route(request, env) {
   if (a === 'lounge' && !b && m === 'GET') return json({ online: await presenceOf(env, LOUNGE_ID) });
   if (a === 'lounge' && b === 'messages' && m === 'GET') return listMessages(env, String(LOUNGE_ID));
 
+  if (a === 'places' && m === 'GET') return listPlaces(request, env, url);
   if (a === 'venues' && !b && m === 'GET') return listVenues(env, url);
   if (a === 'venues' && !b && m === 'POST') return suggestVenue(request, env);
   if (a === 'venues' && b === 'from-map' && m === 'POST') return saveMapPlace(request, env);
@@ -91,6 +93,59 @@ async function route(request, env) {
   if (a === 'messages' && c === 'report' && m === 'POST') return reportMessage(request, env, b);
 
   return fail('NOT_FOUND', 404);
+}
+
+// The venue list: places from Ola Maps, plus places travellers added themselves ("Add a place").
+// Ola places that someone has opened before are matched to their saved row so chat and ratings carry over.
+async function listPlaces(request, env, url) {
+  const requestedLat = parseCoordinate(url.searchParams.get('lat'), -90, 90);
+  const requestedLng = parseCoordinate(url.searchParams.get('lng'), -180, 180);
+  const useDefault = requestedLat === null || requestedLng === null;
+  const lat = useDefault ? 9.9312 : requestedLat;
+  const lng = useDefault ? 76.2673 : requestedLng;
+  const radius = Number(url.searchParams.get('radius'));
+  const radiusKm = [5, 10, 15, 20, 400].includes(radius) ? Math.min(radius, 50) : 15;
+  const category = (url.searchParams.get('category') || 'all').trim().toLowerCase();
+  const q = (url.searchParams.get('q') || '').slice(0, 60).trim();
+  const centre = { lat, lng, source: useDefault ? 'default' : 'user' };
+
+  // Cache each search for 10 minutes (rounded to ~1 km) to stay well inside Ola's free allowance.
+  const cacheKey = new Request(`https://cache.local/places?${new URLSearchParams({
+    lat: lat.toFixed(2), lng: lng.toFixed(2), r: String(radiusKm), c: category, q: q.toLowerCase(),
+  })}`);
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  let found = null;
+  const hit = cache && await cache.match(cacheKey);
+  if (hit) found = await hit.json();
+  else {
+    found = await olaPlaces({ env, origin: url.origin, lat, lng, radiusKm, category, q });
+    if (found.error) return json({ error: found.error, olaStatus: found.olaStatus ?? null, detail: found.detail ?? null, centre, radiusKm, venues: [] }, found.status);
+    if (cache) await cache.put(cacheKey, new Response(JSON.stringify(found), { headers: { 'Cache-Control': 'max-age=600' } }));
+  }
+
+  const places = found.places;
+  const saved = new Map();
+  if (places.length) {
+    const keys = places.map((p) => `ola:${p.placeId}`);
+    const { results } = await env.DB.prepare(`SELECT v.id, v.osm_id, ${RATING_SQL} FROM venues v WHERE v.osm_id IN (${keys.map(() => '?').join(',')})`)
+      .bind(...keys).all();
+    for (const r of results) saved.set(r.osm_id, r);
+  }
+  const venues = places.map((p) => {
+    const row = saved.get(`ola:${p.placeId}`);
+    return { ...p, id: row ? row.id : `ola:${p.placeId}`, source: 'ola', amenities: [], u_rating: row?.u_rating ?? null, u_count: row?.u_count ?? 0 };
+  });
+
+  // Places travellers added with "Add a place".
+  const types = CATEGORY_GROUPS[category] || CATEGORY_GROUPS.all;
+  const b = bboxFor(lat, lng, radiusKm);
+  const { results: added } = await env.DB.prepare(`SELECT v.id, v.name, v.type, v.lat, v.lng, v.address, v.source, v.verified, ${RATING_SQL}
+      FROM venues v WHERE v.source = 'user' AND v.lat BETWEEN ? AND ? AND v.lng BETWEEN ? AND ?
+      AND v.type IN (${types.map(() => '?').join(',')})`).bind(b.minLat, b.maxLat, b.minLng, b.maxLng, ...types).all();
+  const userPlaces = filterAndSort(added, { lat, lng, radiusKm, types, q }).map((v) => ({ ...v, amenities: [] }));
+
+  const all = [...venues, ...userPlaces].sort((x, y) => (x.distance_km ?? 1e9) - (y.distance_km ?? 1e9));
+  return json({ centre, radiusKm, venues: all, from: 'ola' });
 }
 
 async function listVenues(env, url) {
@@ -140,8 +195,8 @@ async function suggestVenue(request, env) {
   const name = String(body.name || '').trim();
   const type = String(body.type || '');
   const address = String(body.address || '').trim().slice(0, 160) || null;
-  const lat = parseCoordinate(String(body.lat ?? ''), 8.0, 12.9);
-  const lng = parseCoordinate(String(body.lng ?? ''), 74.8, 77.7);
+  const lat = parseCoordinate(String(body.lat ?? ''), 6.5, 35.7);
+  const lng = parseCoordinate(String(body.lng ?? ''), 68.0, 97.5);
   if (name.length < 2 || name.length > 80) return fail('BAD_NAME', 400);
   if (!VENUE_TYPES.includes(type)) return fail('BAD_TYPE', 400);
   if (lat === null || lng === null) return fail('OUTSIDE_KERALA', 400);
@@ -168,8 +223,8 @@ async function saveMapPlace(request, env) {
   const name = String(body.name || '').trim();
   const type = String(body.type || '');
   const address = String(body.address || '').trim().slice(0, 200) || null;
-  const lat = parseCoordinate(String(body.lat ?? ''), 8.0, 12.9);
-  const lng = parseCoordinate(String(body.lng ?? ''), 74.8, 77.7);
+  const lat = parseCoordinate(String(body.lat ?? ''), 6.5, 35.7);
+  const lng = parseCoordinate(String(body.lng ?? ''), 68.0, 97.5);
   if (!/^[\w:.-]{3,120}$/.test(placeId)) return fail('BAD_PLACE', 400);
   if (name.length < 2 || name.length > 100) return fail('BAD_NAME', 400);
   if (!VENUE_TYPES.includes(type)) return fail('BAD_TYPE', 400);

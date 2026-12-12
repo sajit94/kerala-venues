@@ -9,9 +9,9 @@ In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**,
 npx wrangler d1 migrations apply kerala-venues --remote
 ```
 
-# Kerala Venues: site on Cloudflare
+# Night Out India (repo: kerala-venues): site on Cloudflare
 
-Travel guide for bars, pubs, kallu shaaps, BEVCO / Premium BEVCO outlets and cafes in Kerala.
+Guide to bars, pubs, cafes and wine shops anywhere in India, found live on Ola Maps around you.
 Each venue has ratings, hours, a live chat room and check-in "stamps". Information only: no sales.
 
 **Stack:** Cloudflare Worker (API) + static assets (`public/`) + D1 (SQLite database) +
