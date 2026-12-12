@@ -3,7 +3,8 @@ import { makeToken, readToken } from './auth.js';
 import { verifyCheckIn } from './geofence.js';
 import { checkMessage, AUTO_MUTE_REPORTS, AUTO_MUTE_MS } from './moderation.js';
 import { bboxFor, CATEGORY_GROUPS, filterAndSort } from './search.js';
-import { olaPlaces } from './places.js';
+import { olaPlaces, snapView, inIndia, LEGACY_CATEGORY } from './places.js';
+import { CATEGORY, DEFAULT_CATS, TYPE_TO_CAT, VENUE_TYPES, classifyVenue } from '../public/categories.js';
 
 export { ChatRoom } from './chat-room.js';
 
@@ -95,32 +96,36 @@ async function route(request, env) {
   return fail('NOT_FOUND', 404);
 }
 
-// The venue list: places from Ola Maps, plus places travellers added themselves ("Add a place").
-// Ola places that someone has opened before are matched to their saved row so chat and ratings carry over.
+// The venue list for one map view: places from Ola Maps for the chosen categories, plus places travellers added
+// themselves ("Add a place"). Ola places that someone has opened before are matched to their saved row so chat
+// and ratings carry over. Query: lat, lng, radius (km, 1-50), cats (comma list of category ids), q (name search).
 async function listPlaces(request, env, url) {
   const requestedLat = parseCoordinate(url.searchParams.get('lat'), -90, 90);
   const requestedLng = parseCoordinate(url.searchParams.get('lng'), -180, 180);
-  const useDefault = requestedLat === null || requestedLng === null;
-  const lat = useDefault ? 9.9312 : requestedLat;
-  const lng = useDefault ? 76.2673 : requestedLng;
-  const radius = Number(url.searchParams.get('radius'));
-  const radiusKm = [5, 10, 15, 20, 400].includes(radius) ? Math.min(radius, 50) : 15;
-  const category = (url.searchParams.get('category') || 'all').trim().toLowerCase();
+  const useDefault = requestedLat === null || requestedLng === null || !inIndia(requestedLat, requestedLng);
+  const radiusIn = Number(url.searchParams.get('radius'));
+  const wanted = Number.isFinite(radiusIn) && radiusIn > 0 ? Math.min(radiusIn, 50) : 15;
+  // No location: the middle of India would find nothing useful, so the default is a big-city centre (Bengaluru).
+  const view = snapView(useDefault ? 12.9716 : requestedLat, useDefault ? 77.5946 : requestedLng, wanted);
+  const legacy = LEGACY_CATEGORY[(url.searchParams.get('category') || '').trim().toLowerCase()];
+  const cats = (url.searchParams.get('cats') || '').split(',').map((s) => s.trim().toLowerCase())
+    .filter((id) => CATEGORY[id] && !CATEGORY[id].virtual).slice(0, 13);
+  const chosen = cats.length ? cats : legacy || [];
   const q = (url.searchParams.get('q') || '').slice(0, 60).trim();
-  const centre = { lat, lng, source: useDefault ? 'default' : 'user' };
+  const centre = { lat: view.lat, lng: view.lng, source: useDefault ? 'default' : 'user' };
 
-  // Cache each search for 10 minutes (rounded to ~1 km) to stay well inside Ola's free allowance.
-  const cacheKey = new Request(`https://cache.local/places?${new URLSearchParams({
-    lat: lat.toFixed(2), lng: lng.toFixed(2), r: String(radiusKm), c: category, q: q.toLowerCase(),
+  // Cache each snapped view for 15 minutes to stay well inside Ola's free allowance.
+  const cacheKey = new Request(`https://cache.local/places/v2?${new URLSearchParams({
+    lat: String(view.lat), lng: String(view.lng), r: String(view.radiusKm), c: [...chosen].sort().join(','), q: q.toLowerCase(),
   })}`);
   const cache = typeof caches !== 'undefined' ? caches.default : null;
   let found = null;
   const hit = cache && await cache.match(cacheKey);
   if (hit) found = await hit.json();
   else {
-    found = await olaPlaces({ env, origin: url.origin, lat, lng, radiusKm, category, q });
-    if (found.error) return json({ error: found.error, olaStatus: found.olaStatus ?? null, detail: found.detail ?? null, centre, radiusKm, venues: [] }, found.status);
-    if (cache) await cache.put(cacheKey, new Response(JSON.stringify(found), { headers: { 'Cache-Control': 'max-age=600' } }));
+    found = await olaPlaces({ env, origin: url.origin, lat: view.lat, lng: view.lng, radiusKm: view.radiusKm, cats: chosen, q });
+    if (found.error) return json({ error: found.error, olaStatus: found.olaStatus ?? null, detail: found.detail ?? null, centre, radiusKm: view.radiusKm, venues: [] }, found.status);
+    if (cache) await cache.put(cacheKey, new Response(JSON.stringify(found), { headers: { 'Cache-Control': 'max-age=900' } }));
   }
 
   const places = found.places;
@@ -133,19 +138,23 @@ async function listPlaces(request, env, url) {
   }
   const venues = places.map((p) => {
     const row = saved.get(`ola:${p.placeId}`);
-    return { ...p, id: row ? row.id : `ola:${p.placeId}`, source: 'ola', amenities: [], u_rating: row?.u_rating ?? null, u_count: row?.u_count ?? 0 };
+    return { ...p, id: row ? row.id : `ola:${p.placeId}`, amenities: [], u_rating: row?.u_rating ?? null, u_count: row?.u_count ?? 0 };
   });
 
   // Places travellers added with "Add a place".
-  const types = CATEGORY_GROUPS[category] || CATEGORY_GROUPS.all;
-  const b = bboxFor(lat, lng, radiusKm);
-  const { results: added } = await env.DB.prepare(`SELECT v.id, v.name, v.type, v.lat, v.lng, v.address, v.source, v.verified, ${RATING_SQL}
+  const catSet = new Set(chosen.length ? chosen : DEFAULT_CATS);
+  const types = VENUE_TYPES.filter((t) => catSet.has(TYPE_TO_CAT[t]));
+  const b = bboxFor(view.lat, view.lng, view.radiusKm);
+  const { results: added } = types.length ? await env.DB.prepare(`SELECT v.id, v.name, v.type, v.lat, v.lng, v.address, v.source, v.verified, ${RATING_SQL}
       FROM venues v WHERE v.source = 'user' AND v.lat BETWEEN ? AND ? AND v.lng BETWEEN ? AND ?
-      AND v.type IN (${types.map(() => '?').join(',')})`).bind(b.minLat, b.maxLat, b.minLng, b.maxLng, ...types).all();
-  const userPlaces = filterAndSort(added, { lat, lng, radiusKm, types, q }).map((v) => ({ ...v, amenities: [] }));
+      AND v.type IN (${types.map(() => '?').join(',')})`).bind(b.minLat, b.maxLat, b.minLng, b.maxLng, ...types).all() : { results: [] };
+  const userPlaces = filterAndSort(added, { lat: view.lat, lng: view.lng, radiusKm: view.radiusKm, types, q }).map((v) => {
+    const c = classifyVenue({ name: v.name, address: v.address, dbType: v.type });
+    return { ...v, amenities: [], cats: c.cats, primary: c.primary || TYPE_TO_CAT[v.type], ambiguous: !v.verified };
+  });
 
   const all = [...venues, ...userPlaces].sort((x, y) => (x.distance_km ?? 1e9) - (y.distance_km ?? 1e9));
-  return json({ centre, radiusKm, venues: all, from: 'ola' });
+  return json({ centre, radiusKm: view.radiusKm, cats: chosen, venues: all, from: 'ola' }, 200);
 }
 
 async function listVenues(env, url) {
@@ -184,7 +193,6 @@ async function listVenues(env, url) {
   return json({ centre, radiusKm, venues });
 }
 
-const VENUE_TYPES = ['BAR', 'PUB', 'TODDY_SHOP', 'BEVCO', 'PREMIUM_BEVCO', 'PRIVATE_SHOP', 'RESTAURANT', 'CAFE'];
 const SUGGESTIONS_PER_DAY = 5;
 
 // A signed-in person adds a place they know. It is saved as unverified until someone checks it.
@@ -208,7 +216,7 @@ async function suggestVenue(request, env) {
   const dupe = await env.DB.prepare(`SELECT id FROM venues
       WHERE lower(name) = lower(?) AND ABS(lat - ?) < 0.0003 AND ABS(lng - ?) < 0.0003 LIMIT 1`).bind(name, lat, lng).first();
   if (dupe) return fail('DUPLICATE', 409);
-  const serves = ['BEVCO', 'PREMIUM_BEVCO', 'PRIVATE_SHOP'].includes(type) ? 'TAKEAWAY' : type === 'CAFE' ? 'UNKNOWN' : 'YES';
+  const serves = servesFor(type);
   const row = await env.DB.prepare(`INSERT INTO venues (osm_id, name, type, lat, lng, address, serves_alcohol, amenities, source, verified, submitted_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'user', 0, ?, datetime('now')) RETURNING id`)
     .bind(`user:${crypto.randomUUID()}`, name, type, lat, lng, address, serves, u.id).first();
@@ -232,12 +240,19 @@ async function saveMapPlace(request, env) {
   const key = `ola:${placeId}`;
   const existing = await env.DB.prepare('SELECT id FROM venues WHERE osm_id = ?').bind(key).first();
   if (existing) return json({ id: existing.id });
-  const serves = ['BEVCO', 'PREMIUM_BEVCO', 'PRIVATE_SHOP'].includes(type) ? 'TAKEAWAY' : type === 'CAFE' ? 'UNKNOWN' : 'YES';
+  const serves = servesFor(type);
   const row = await env.DB.prepare(`INSERT INTO venues (osm_id, name, type, lat, lng, address, serves_alcohol, amenities, source, verified, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'ola', 0, datetime('now'))
       ON CONFLICT(osm_id) DO UPDATE SET name = excluded.name RETURNING id`)
     .bind(key, name, type, lat, lng, address, serves).first();
   return json({ id: row.id }, 201);
+}
+
+// What we can say about alcohol from the type alone. Unknown unless the type makes it clear.
+function servesFor(type) {
+  if (['BEVCO', 'PREMIUM_BEVCO', 'PRIVATE_SHOP'].includes(type)) return 'TAKEAWAY';
+  if (['BAR', 'PUB', 'TODDY_SHOP', 'BREWERY'].includes(type)) return 'YES';
+  return 'UNKNOWN';
 }
 
 // Turn the JSON text columns into arrays, and never send broken JSON to the browser.

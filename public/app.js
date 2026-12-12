@@ -1,42 +1,66 @@
-(() => {
-'use strict';
-const TYPES = {
-  BEVCO: { label: 'BEVCO run', group: 'retail' }, PREMIUM_BEVCO: { label: 'Premium BEVCO', group: 'retail' },
-  PRIVATE_SHOP: { label: 'Wine & beer shop', group: 'shops' }, BAR: { label: 'Bar', group: 'bars' }, PUB: { label: 'Pub', group: 'bars' },
-  TODDY_SHOP: { label: 'Kallu shaap', group: 'toddy' }, CAFE: { label: 'Chill spot', group: 'cafes' },
-  RESTAURANT: { label: 'Restaurant', group: 'restaurants' }, HOTEL: { label: 'Hotel bar', group: 'bars' }, RESORT: { label: 'Resort bar', group: 'bars' }
-};
-const GROUPS = {
-  retail: ['#16B5A5', 'R'], bars: ['#FF5A4E', 'B'], toddy: ['#B6E04A', 'T'],
-  cafes: ['#FFB627', 'C'], restaurants: ['#A78BFA', 'R'], shops: ['#53A8E8', 'W']
-};
-const FILTERS = [
-  ['all', 'Everything'], ['bevco', 'BEVCO runs'], ['bars', 'Bars & pubs'], ['toddy', 'Kallu shaap'],
-  ['cafes', 'Chill spots'], ['restaurants', 'Restaurants'], ['shops', 'Wine & beer shops']
-];
-const LINGO = {
-  TODDY_SHOP: 'A kallu shaap is a licensed local shop serving fresh palm toddy, usually with fiery Kerala food like fish curry and tapioca.',
-  BEVCO: 'BEVCO is the state-run chain that sells bottled liquor to take away. You cannot drink inside the outlet.',
-  PREMIUM_BEVCO: 'A premium BEVCO outlet: self-service aisles and a wider range of premium brands, for take-away only.',
-  PRIVATE_SHOP: 'A private wine and beer shop, for take-away only.',
-  BAR: 'A licensed bar. Many serve food alongside beer, wine and spirits.', PUB: 'An evening pub with music and a social crowd.',
-  CAFE: 'A relaxed cafe for coffee and snacks. Usually no alcohol, a great meeting point.', RESTAURANT: 'A restaurant that serves alcohol with meals.'
-};
-const $ = (s) => document.querySelector(s);
+// Night Out India: map-first venue discovery. ES module, no build step.
+// Flow: full map → pick a city or category → 50/50 map + list → full-screen venue page → Back restores everything.
+import {
+  CATEGORIES, CATEGORY, REAL_CATEGORIES, DEFAULT_CATS, TYPE_TO_CAT, CITIES, INDIA_VIEW, classifyVenue, isPremiumBevco,
+} from '/categories.js';
+
+const $ = (s, root = document) => root.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const DEFAULT_CENTRE = { lat: 9.9312, lng: 76.2673, source: 'default' };
-// India's extent, as [lng, lat] corners: southwest, then northeast. The map opens on Kochi until location is known.
-const INDIA_BOUNDS = [[68.0, 6.5], [97.5, 35.7]];
 const isInIndia = (lat, lng) => lat >= 6.5 && lat <= 35.7 && lng >= 68.0 && lng <= 97.5;
-const state = {
-  lastFit: null,
-  category: 'all', q: '', radiusKm: 15, centre: { ...DEFAULT_CENTRE },
-  venues: [], markers: new Map(), map: null, mapLoaded: false, centreMarker: null,
-  searchId: 0, listLimit: 50, routeKey: null, activeVenueId: null, currentVenue: null,
-  token: localStorage.getItem('kv_token'), name: localStorage.getItem('kv_name'), ws: null
+function km(a, b) {
+  const r = (d) => d * Math.PI / 180;
+  const x = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 6371.0088 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+const store = {
+  get(k, fallback, s = localStorage) { try { const v = s.getItem(k); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
+  set(k, v, s = localStorage) { try { s.setItem(k, JSON.stringify(v)); } catch {} },
 };
 
-// ---------- age gate ----------
+const MIN_DISCOVER_ZOOM = 10; // below this the view is too wide for useful venue results
+const NEARBY_KM = 2;
+const OLA_STYLES = {
+  dark: 'https://api.olamaps.io/tiles/vector/v1/styles/default-dark-standard/style.json',
+  light: 'https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/style.json',
+};
+const LINGO = {
+  kallu: 'A kallu shaap (toddy shop) is a licensed local shop that serves fresh palm toddy, usually with spicy Kerala food. Food, seating and hours vary from shop to shop.',
+  bevco: 'BEVCO (Kerala State Beverages Corporation) outlets are state-run shops that sell bottled liquor to take away. You cannot drink at the outlet. Premium outlets are self-service with a wider range.',
+  mrp: 'A licensed retail liquor or beer shop, for take-away only. Prices and rules are set by each state.',
+};
+
+// Everything the discovery screen needs to come back to exactly where it was.
+const saved = store.get('nv_discover', {}, sessionStorage);
+const state = {
+  cats: new Set((saved.cats || []).filter((id) => CATEGORY[id])),
+  q: saved.q || '',
+  sort: saved.sort || 'relevance',
+  filters: { open: false, rated: false, within: 0, text: '', ...(saved.filters || {}) },
+  panelOpen: !!saved.panelOpen,
+  view: saved.view || null,
+  venues: new Map(), // key -> venue, deduplicated across map moves
+  coverage: [], // areas already searched: { lat, lng, r, cats, q }
+  user: null, // live location, memory only
+  map: null, olaMaps: null, mapLoaded: false, markers: [], userMarker: null,
+  selectedKey: null, listLimit: 40, loading: 0, lastError: '',
+  favorites: new Map(store.get('nv_favorites', [])),
+  theme: document.documentElement.dataset.theme || 'dark',
+  token: localStorage.getItem('kv_token'), name: localStorage.getItem('kv_name'), ws: null,
+  routeKey: null, activeVenueId: null, currentVenue: null, detailFrom: null,
+};
+if (/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) window.__nv = state; // local testing only
+const keyOf = (v) => (v.placeId ? `p:${v.placeId}` : `id:${v.id}`);
+
+function persist() {
+  const c = state.map?.getCenter();
+  store.set('nv_discover', {
+    cats: [...state.cats], q: state.q, sort: state.sort, filters: state.filters, panelOpen: state.panelOpen,
+    // Map view only (3 decimals), kept for this tab so Back/reload lands on the same view. Not a location history.
+    view: c ? { lat: +c.lat.toFixed(3), lng: +c.lng.toFixed(3), zoom: +state.map.getZoom().toFixed(2) } : state.view,
+  }, sessionStorage);
+}
+
+// ---------- age gate (unchanged behaviour: guest session for chat and reviews) ----------
 const gate = $('#gate'), age = $('#age'), consent = $('#consent'), go = $('#go');
 function syncGate() { const ok = age.checked && consent.checked; go.disabled = !ok; go.textContent = ok ? "Let's go" : 'Tick both to go'; }
 age.onchange = consent.onchange = syncGate;
@@ -44,764 +68,863 @@ go.onclick = async () => {
   const status = $('#gate-status');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
-  go.disabled = true;
-  go.textContent = 'Checking…';
-  status.textContent = '';
+  go.disabled = true; go.textContent = 'Checking…'; status.textContent = '';
   try {
     const r = await fetch('/api/guest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ageConfirmed: true, consent: true }),
-      signal: controller.signal,
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ageConfirmed: true, consent: true }), signal: controller.signal,
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.token) {
-      throw new Error(j.error === 'SESSION_UNAVAILABLE'
-        ? 'Chat sign-in is not set up on the server yet. You can still browse.'
-        : 'Could not start a session. Please try again.');
-    }
-    state.token = j.token;
-    state.name = j.name;
-    localStorage.setItem('kv_token', j.token);
-    localStorage.setItem('kv_name', j.name);
-    $('#session-status').textContent = '';
+    if (!r.ok || !j.token) throw new Error('Could not start a session. You can still browse.');
+    state.token = j.token; state.name = j.name;
+    localStorage.setItem('kv_token', j.token); localStorage.setItem('kv_name', j.name);
     gate.classList.add('hide');
-    if (state.currentVenue) {
-      $('#msgs').replaceChildren();
-      startChat(state.currentVenue);
-    }
+    if (state.currentVenue || state.activeVenueId === '0') { $('#msgs')?.replaceChildren(); startChat(state.currentVenue || { id: 0 }); }
   } catch (e) {
-    status.textContent = e.name === 'AbortError'
-      ? 'Session setup timed out. You can still browse; chat and reviews need a session.'
-      : (e.message || 'Could not start a session. You can still browse; chat and reviews need a session.');
-    $('#session-status').textContent = 'Guest session unavailable. You can browse places, but chat and reviews need a session.';
-    gate.classList.add('hide');
-  } finally {
-    clearTimeout(timeout);
-    syncGate();
-  }
+    status.textContent = e.name === 'AbortError' ? 'Session setup timed out. You can still browse.' : e.message;
+    setTimeout(() => gate.classList.add('hide'), 1800);
+  } finally { clearTimeout(timeout); syncGate(); }
 };
 if (state.token) gate.classList.add('hide');
-
-function hasCoordinates(v) {
-  return v.lat !== null && v.lat !== undefined && v.lng !== null && v.lng !== undefined
-    && v.lat !== '' && v.lng !== '' && Number.isFinite(Number(v.lat)) && Number.isFinite(Number(v.lng));
+function requireSignIn(message) {
+  state.token = null; state.name = null;
+  localStorage.removeItem('kv_token'); localStorage.removeItem('kv_name');
+  syncGate(); $('#gate-status').textContent = message; gate.classList.remove('hide');
 }
 
-function circleCoordinates(centre, radiusKm) {
-  const radius = radiusKm / 6371.0088;
-  const lat1 = centre.lat * Math.PI / 180;
-  const lng1 = centre.lng * Math.PI / 180;
-  const ring = [];
-  for (let bearing = 0; bearing < 360; bearing += 5) {
-    const theta = bearing * Math.PI / 180;
-    const lat2 = Math.asin(Math.sin(lat1) * Math.cos(radius) + Math.cos(lat1) * Math.sin(radius) * Math.cos(theta));
-    const lng2 = lng1 + Math.atan2(
-      Math.sin(theta) * Math.sin(radius) * Math.cos(lat1),
-      Math.cos(radius) - Math.sin(lat1) * Math.sin(lat2)
-    );
-    ring.push([lng2 * 180 / Math.PI, lat2 * 180 / Math.PI]);
+// ---------- theme ----------
+function applyTheme(theme) {
+  state.theme = theme;
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name=theme-color]').content = theme === 'dark' ? '#0E0E16' : '#F7F5F0';
+  store.set('nv_theme', theme);
+  try { localStorage.setItem('nv_theme', theme); } catch {}
+}
+$('#theme-btn').onclick = () => {
+  applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+  if (state.map && state.mapLoaded) { try { state.map.setStyle(OLA_STYLES[state.theme]); } catch (e) { console.error(e); } }
+};
+
+// ---------- categories ----------
+const chips = $('#chips');
+function renderChips() {
+  const any = state.cats.size > 0 || state.q;
+  chips.innerHTML = CATEGORIES.map((c) => `<button class="chip" type="button" data-cat="${c.id}" aria-pressed="${state.cats.has(c.id)}" style="--c:${c.color}">
+      <span class="chip-ico" aria-hidden="true">${c.icon}</span>${esc(c.short || c.label)}</button>`).join('')
+    + (state.q ? `<button class="chip q-chip" type="button" data-clear-q aria-label="Remove name search">“${esc(state.q)}” ✕</button>` : '')
+    + (any ? '<button class="chip clear" type="button" data-clear>Clear</button>' : '');
+}
+chips.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.hasAttribute('data-clear')) { state.cats.clear(); state.q = ''; state.panelOpen = false; return afterFilterChange(); }
+  if (b.hasAttribute('data-clear-q')) { state.q = ''; return afterFilterChange(); }
+  const id = b.dataset.cat;
+  if (state.cats.has(id)) state.cats.delete(id); else state.cats.add(id);
+  if (id === 'nearby' && state.cats.has('nearby')) {
+    if (state.user) state.map?.flyTo({ center: [state.user.lng, state.user.lat], zoom: 14.5 });
+    else requestLocation({ recentre: true });
   }
-  ring.push(ring[0]);
-  return ring;
+  if (id === 'favorites' && state.cats.has('favorites') && state.favorites.size && state.map) fitTo([...state.favorites.values()]);
+  if (state.cats.size) state.panelOpen = true;
+  b.animate?.([{ transform: 'scale(.92)' }, { transform: 'scale(1)' }], { duration: 180, easing: 'ease-out' });
+  afterFilterChange();
+});
+function afterFilterChange() {
+  state.listLimit = 40;
+  renderChips(); setPanel(state.panelOpen); persist();
+  discover();
 }
 
-// Ola Maps, drawn with Ola's own web SDK (the same setup ParkPal uses, which loads fully with this key).
-// The SDK is MapLibre underneath; it attaches the key to every map request itself.
-const OLA_STYLE = 'https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/style.json';
-let olaMaps = null; // the SDK object; makes markers, popups and controls that belong to its own MapLibre copy
-const mapReady = typeof window.OlaMaps === 'function';
+// ---------- layout: full map <-> 50/50 split ----------
+const app = $('#app');
+function setPanel(open) {
+  state.panelOpen = open;
+  app.classList.toggle('split', open);
+  $('#list-pill').hidden = open || !state.mapLoaded;
+  if (open) $('#preview').hidden = true;
+}
+$('#panel-close').onclick = () => { setPanel(false); persist(); render(); };
+$('#list-pill').onclick = () => { setPanel(true); persist(); render(); };
+// Keep the map sized to its box while the split animates (Ola/MapLibre needs resize() on container changes).
+new ResizeObserver(() => state.map?.resize()).observe($('#map'));
 
-// Map settings from the Worker (the Ola key). Fetched once; the map and the Ola place search both wait for it.
-const configReady = fetch('/api/config').then((r) => r.json()).then((j) => { state.olaKey = j.olaKey || null; return j; })
-  .catch(() => ({ olaKey: null }));
+// ---------- map ----------
+const configReady = fetch('/api/config').then((r) => r.json()).catch(() => ({ olaKey: null }));
+
+function status(msg, { error = false, sticky = false } = {}) {
+  const el = $('#map-status');
+  el.textContent = msg || ''; el.hidden = !msg; el.classList.toggle('error', error);
+  clearTimeout(status.t);
+  if (msg && !sticky) status.t = setTimeout(() => { el.hidden = true; }, 5000);
+}
 
 async function initMap() {
-  const key = (await configReady).olaKey;
-  if (!key) {
-    $('#map').innerHTML = '<p class="fine" style="padding:2em">The map is switched off until the Ola Maps key is added. The venue list still works.</p>';
-    return;
-  }
-  olaMaps = new window.OlaMaps({ apiKey: key });
-  state.map = await olaMaps.init({
-    container: 'map',
-    style: OLA_STYLE,
-    center: [DEFAULT_CENTRE.lng, DEFAULT_CENTRE.lat],
-    zoom: 11,
-    // Keep the view within India.
-    maxBounds: [[66.0, 5.0], [99.5, 37.5]]
+  const { olaKey } = await configReady;
+  state.olaKey = olaKey;
+  if (!olaKey) { status('The map is off until the Ola Maps key is set on the server.', { error: true, sticky: true }); return; }
+  if (typeof window.OlaMaps !== 'function') { status('The Ola map script did not load. Check your connection.', { error: true, sticky: true }); return; }
+  state.olaMaps = new window.OlaMaps({ apiKey: olaKey });
+  const v = state.view && isInIndia(state.view.lat, state.view.lng) ? state.view : INDIA_VIEW;
+  state.map = await state.olaMaps.init({
+    container: 'map', style: OLA_STYLES[state.theme], center: [v.lng, v.lat], zoom: v.zoom,
+    maxBounds: [[60.0, 2.0], [104.0, 40.0]],
   });
-  state.map.addControl(olaMaps.addNavigationControls({ showCompass: false }), 'top-right');
-  // If Ola refuses the key (wrong key, or this site's address isn't on the key's allowed list), say so on the map.
+  const m = state.map;
+  try { m.dragRotate?.disable(); m.touchZoomRotate?.disableRotation(); m.touchPitch?.disable(); m.setMinZoom?.(3.5); } catch {}
   let lastMapError = '';
-  setTimeout(() => {
-    if (state.mapLoaded || $('#map-msg')) return;
-    const msg = document.createElement('p');
-    msg.id = 'map-msg'; msg.className = 'fine map-msg';
-    msg.textContent = `The Ola map did not load. ${lastMapError || 'No error was reported; check your connection.'}`;
-    $('#map').append(msg);
-  }, 12000);
-  state.map.on('error', (e) => {
-    const status = e?.error?.status;
-    lastMapError = `${status ? `Error ${status}` : 'Error'}: ${e?.error?.message || 'unknown'}`.slice(0, 200);
+  m.on('error', (e) => {
+    const st = e?.error?.status;
+    lastMapError = `${st ? `error ${st}` : 'error'}: ${e?.error?.message || 'unknown'}`.slice(0, 160);
     console.error('Map error', e?.error);
-    // After the map is up, a failing piece (tiles, fonts, icons) leaves part of it blank: name what failed, once.
-    if (state.mapLoaded) {
-      if ($('#map-msg') || !e?.error?.url) return;
-      let where = '';
-      try { const u = new URL(e.error.url); where = `${u.hostname}${u.pathname.split('/').slice(0, 4).join('/')}`; } catch {}
-      const msg = document.createElement('p');
-      msg.id = 'map-msg'; msg.className = 'fine map-msg';
-      msg.textContent = `Part of the map didn't load (${status || 'network error'} from ${where}). Tell the site owner this message.`;
-      msg.onclick = () => msg.remove();
-      $('#map').append(msg);
-      return;
-    }
-    if (!(status === 401 || status === 403)) return;
-    $('#map-msg')?.remove();
-    const msg = document.createElement('p');
-    msg.id = 'map-msg'; msg.className = 'fine map-msg';
-    msg.textContent = `Ola Maps refused the key (error ${status}). Check the key and add ${location.host} to its allowed domains in Krutrim Cloud.`;
-    $('#map').append(msg);
-    console.error('Ola Maps error', e.error);
+    if (st === 401 || st === 403) status(`Ola Maps refused the key (${st}). Add ${location.host} to the key's allowed domains in Krutrim Cloud.`, { error: true, sticky: true });
   });
-  state.map.on('load', () => {
-    state.map.addSource('search-radius', {
-      type: 'geojson',
-      data: { type: 'FeatureCollection', features: [] }
-    });
-    state.map.addLayer({
-      id: 'search-radius-fill', type: 'fill', source: 'search-radius',
-      paint: { 'fill-color': '#16B5A5', 'fill-opacity': 0.14 }
-    });
-    state.map.addLayer({
-      id: 'search-radius-line', type: 'line', source: 'search-radius',
-      paint: { 'line-color': '#1B1B2F', 'line-width': 2, 'line-dasharray': [2, 2] }
-    });
+  setTimeout(() => { if (!state.mapLoaded) status(`The Ola map did not load. ${lastMapError}`, { error: true, sticky: true }); }, 12000);
+  m.on('load', () => {
     state.mapLoaded = true;
-    updateMap();
+    setPanel(state.panelOpen);
+    discover();
   });
+  m.on('moveend', () => { persist(); scheduleDiscover(); updateCityName(); });
+  m.on('click', () => select(null));
 }
 
-function showPreview(venue, lngLat) {
-  if (!state.map || !olaMaps) return;
-  if (!state.popup) {
-    state.popup = olaMaps.addPopup({ closeButton: false, closeOnClick: false, offset: 22, maxWidth: '260px', className: 'venue-preview' });
-  }
-  state.popup.setLngLat(lngLat).setHTML(previewHtml(venue)).addTo(state.map);
+$('#zoom-in').onclick = () => state.map?.zoomIn();
+$('#zoom-out').onclick = () => state.map?.zoomOut();
+$('#locate').onclick = () => requestLocation({ recentre: true });
+
+function fitTo(list) {
+  const pts = list.filter((v) => Number.isFinite(+v.lat) && Number.isFinite(+v.lng));
+  if (!pts.length || !state.map) return;
+  const lngs = pts.map((p) => +p.lng), lats = pts.map((p) => +p.lat);
+  state.map.fitBounds([[Math.min(...lngs) - 0.01, Math.min(...lats) - 0.01], [Math.max(...lngs) + 0.01, Math.max(...lats) + 0.01]], { padding: 60, maxZoom: 15 });
 }
 
-function hidePreview() {
-  state.popup?.remove();
-}
-
-function findCard(id) {
-  return [...$('#list').querySelectorAll('[data-id]')].find((card) => card.dataset.id === String(id));
-}
-
-function setHighlighted(id, highlighted) {
-  state.markers.get(String(id))?.getElement().classList.toggle('highlight', highlighted);
-  findCard(id)?.classList.toggle('highlight', highlighted);
-}
-
-function updateMap() {
-  if (!state.map || !state.mapLoaded) return;
-
-  const ring = circleCoordinates(state.centre, state.radiusKm);
-  state.map.getSource('search-radius').setData({
-    type: 'Feature',
-    properties: {},
-    geometry: { type: 'Polygon', coordinates: [ring] }
-  });
-
-  state.markers.forEach((marker) => marker.remove());
-  state.markers.clear();
-  for (const venue of state.venues) {
-    if (!hasCoordinates(venue)) continue;
-    const type = TYPES[venue.type] || { label: venue.type, group: 'cafes' };
-    const group = GROUPS[type.group];
-    const element = document.createElement('div');
-    element.className = 'pin';
-    element.style.backgroundColor = group[0];
-    element.textContent = group[1];
-    element.title = venue.name;
-    element.dataset.venueId = String(venue.id);
-    const lngLat = [Number(venue.lng), Number(venue.lat)];
-    element.addEventListener('mouseenter', () => {
-      setHighlighted(venue.id, true);
-      showPreview(venue, lngLat);
-    });
-    element.addEventListener('mouseleave', () => {
-      setHighlighted(venue.id, false);
-      hidePreview();
-    });
-    element.addEventListener('focus', () => showPreview(venue, lngLat));
-    element.addEventListener('blur', hidePreview);
-    element.addEventListener('click', () => navigateToVenue(venue.id));
-    element.tabIndex = 0;
-    element.setAttribute('role', 'button');
-    element.setAttribute('aria-label', `${venue.name}, open details`);
-    element.addEventListener('keydown', (e) => { if (e.key === 'Enter') navigateToVenue(venue.id); });
-    const marker = olaMaps.addMarker({ element }).setLngLat(lngLat).addTo(state.map);
-    state.markers.set(String(venue.id), marker);
-  }
-
-  state.centreMarker?.remove();
-  const centreElement = document.createElement('div');
-  centreElement.className = 'you-marker';
-  centreElement.setAttribute('aria-label', 'You are here');
-  const centreLabel = document.createElement('span');
-  centreLabel.textContent = 'You are here';
-  centreElement.appendChild(centreLabel);
-  state.centreMarker = olaMaps.addMarker({ element: centreElement, anchor: 'bottom' })
-    .setLngLat([state.centre.lng, state.centre.lat])
-    .addTo(state.map);
-
-  // Only re-frame the map when the search centre or radius changes. Category and text
-  // searches keep the view the user is already looking at.
-  const fitKey = `${state.centre.lat.toFixed(2)},${state.centre.lng.toFixed(2)},${state.radiusKm}`;
-  if (fitKey !== state.lastFit) {
-    state.lastFit = fitKey;
-    const lngs = ring.map((p) => p[0]), lats = ring.map((p) => p[1]);
-    state.map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { padding: 48 });
+function updateCityName() {
+  if (!state.map) return;
+  const c = state.map.getCenter(), z = state.map.getZoom();
+  let best = null, d = Infinity;
+  for (const city of CITIES) { const x = km(c, city); if (x < d) { d = x; best = city; } }
+  $('#city-name').textContent = z < 7 || !best || d > 60 ? (z < 7 ? 'All India' : 'This area') : best.name;
+  const hint = $('#city-hint');
+  const wide = z < MIN_DISCOVER_ZOOM && !state.cats.has('favorites');
+  hint.hidden = !wide;
+  if (wide) {
+    hint.innerHTML = `<p><b>Where are you heading?</b> Pick a city or zoom in to see venues.</p>
+      <div class="hint-cities">${CITIES.slice(0, 10).map((x) => `<button type="button" data-city="${esc(x.name)}">${esc(x.name)}</button>`).join('')}
+      <button type="button" data-more-cities>More…</button></div>`;
   }
 }
+$('#city-hint').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.hasAttribute('data-more-cities')) return openCities();
+  goToCity(CITIES.find((x) => x.name === b.dataset.city));
+});
 
-function renderList() {
-  const total = state.venues.length;
-  if (total) {
-    $('#count').textContent = `${total} places within ${state.radiusKm} km`;
-    $('#widen').hidden = true;
-  } else {
-    $('#count').textContent = state.radiusKm < 20
-      ? `No places within ${state.radiusKm} km. Widen to 20 km?`
-      : 'No places within 20 km.';
-    $('#widen').hidden = state.radiusKm >= 20;
-  }
-  $('#list').innerHTML = state.venues.slice(0, state.listLimit).map((venue, index) => {
-    const type = TYPES[venue.type] || { label: venue.type, group: 'cafes' };
-    return `<li style="--i:${Math.min(index, 10)}"><button class="card" data-id="${esc(venue.id)}" type="button">
-      <span class="card-top">
-        <span class="tag" style="background:${GROUPS[type.group][0]}">${esc(type.label)}</span>
-        <span class="distance">${distanceLabel(venue)}</span>
-      </span>
-      <span class="card-name">${esc(venue.name)}</span>
-      <span class="card-meta">${esc(venue.address || 'Address not listed')}</span>
-      ${cardDetails(venue)}
-    </button></li>`;
-  }).join('');
-  $('#more').hidden = total <= state.listLimit;
+// ---------- cities ----------
+const citySheet = $('#city-sheet');
+$('#city-list').innerHTML = CITIES.map((c) => `<button type="button" data-city="${esc(c.name)}"><b>${esc(c.name)}</b><small>${esc(c.state)}</small></button>`).join('');
+function openCities() { citySheet.hidden = false; requestAnimationFrame(() => citySheet.classList.add('open')); }
+function closeCities() { citySheet.classList.remove('open'); setTimeout(() => { citySheet.hidden = true; }, 200); }
+$('#city-btn').onclick = openCities;
+citySheet.addEventListener('click', (e) => {
+  if (e.target.closest('[data-close]')) return closeCities();
+  const b = e.target.closest('[data-city]');
+  if (b) { goToCity(CITIES.find((x) => x.name === b.dataset.city)); closeCities(); }
+});
+$('#city-locate').onclick = () => { closeCities(); requestLocation({ recentre: true }); };
+function goToCity(city) {
+  if (!city) return;
+  store.set('nv_city', city.name);
+  if (state.map) state.map.flyTo({ center: [city.lng, city.lat], zoom: 12.5, speed: 1.6 });
+  status(`Showing ${city.name}`);
 }
 
-function ratingLabel(venue) {
-  if (venue.u_rating !== null && venue.u_rating !== undefined) return `${Number(venue.u_rating).toFixed(1)} ★ · ${venue.u_count || 0} ours`;
-  if (venue.g_rating !== null && venue.g_rating !== undefined) return `${Number(venue.g_rating).toFixed(1)} ★ · Google`;
+// ---------- search: cities instantly, then Ola places (autocomplete) ----------
+const qInput = $('#q'), results = $('#results');
+let acTimer = null, acCtl = null;
+qInput.addEventListener('input', () => {
+  const q = qInput.value.trim();
+  $('#q-clear').hidden = !q;
+  clearTimeout(acTimer);
+  if (!q) { results.hidden = true; return; }
+  showResults(q, null);
+  if (q.length >= 3) acTimer = setTimeout(() => autocomplete(q), 350);
+});
+qInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); results.querySelector('button')?.click(); }
+  if (e.key === 'Escape') { results.hidden = true; qInput.blur(); }
+});
+$('#q-clear').onclick = () => { qInput.value = ''; $('#q-clear').hidden = true; results.hidden = true; qInput.focus(); };
+document.addEventListener('click', (e) => { if (!e.target.closest('.map-top')) results.hidden = true; });
+
+async function autocomplete(q) {
+  if (!state.olaKey) return;
+  acCtl?.abort(); acCtl = new AbortController();
+  $('#spin').hidden = false;
+  try {
+    const c = state.map?.getCenter() || { lat: INDIA_VIEW.lat, lng: INDIA_VIEW.lng };
+    const r = await fetch(`https://api.olamaps.io/places/v1/autocomplete?input=${encodeURIComponent(q)}&location=${c.lat},${c.lng}&api_key=${encodeURIComponent(state.olaKey)}`, { signal: acCtl.signal });
+    const j = await r.json();
+    const places = (j?.predictions ?? []).slice(0, 6).map((p) => ({
+      name: p.structured_formatting?.main_text ?? p.description, sub: p.structured_formatting?.secondary_text ?? '',
+      full: p.description, lat: p.geometry?.location?.lat ?? null, lng: p.geometry?.location?.lng ?? null,
+    }));
+    if (qInput.value.trim() === q) showResults(q, places);
+  } catch (e) { if (e.name !== 'AbortError') showResults(q, []); } finally { $('#spin').hidden = true; }
+}
+
+let lastPlaces = [];
+function showResults(q, places) {
+  const ql = q.toLowerCase();
+  const cities = CITIES.filter((c) => c.name.toLowerCase().includes(ql) || c.state.toLowerCase().includes(ql)).slice(0, 4);
+  const cats = REAL_CATEGORIES.filter((c) => c.label.toLowerCase().includes(ql) || c.id.includes(ql)).slice(0, 3);
+  if (places) lastPlaces = places;
+  results.innerHTML = [
+    `<button type="button" data-venue-q role="option"><b>🔎 Venues named “${esc(q)}”</b><small>in this map area</small></button>`,
+    cats.length ? `<div class="hd">Categories</div>${cats.map((c) => `<button type="button" data-cat="${c.id}" role="option">${c.icon} <b>${esc(c.label)}</b></button>`).join('')}` : '',
+    cities.length ? `<div class="hd">Cities</div>${cities.map((c) => `<button type="button" data-city="${esc(c.name)}" role="option">📍 <b>${esc(c.name)}</b> <small>${esc(c.state)}</small></button>`).join('')}` : '',
+    places === null && q.length >= 3 ? '<div class="hd">Places · searching…</div>' : '',
+    lastPlaces.length && places !== null ? `<div class="hd">Places</div>${lastPlaces.map((p, i) => `<button type="button" data-place="${i}" role="option"><b>${esc(p.name)}</b><small>${esc(p.sub)}</small></button>`).join('')}` : '',
+  ].join('');
+  results.hidden = false;
+}
+results.addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  results.hidden = true; qInput.blur();
+  if (b.hasAttribute('data-venue-q')) {
+    state.q = qInput.value.trim().slice(0, 60); state.panelOpen = true;
+    qInput.value = ''; $('#q-clear').hidden = true;
+    return afterFilterChange();
+  }
+  if (b.dataset.cat) { state.cats.add(b.dataset.cat); state.panelOpen = true; qInput.value = ''; return afterFilterChange(); }
+  if (b.dataset.city) { goToCity(CITIES.find((x) => x.name === b.dataset.city)); qInput.value = b.dataset.city; return; }
+  const p = lastPlaces[Number(b.dataset.place)];
+  if (!p) return;
+  qInput.value = p.name;
+  let { lat, lng } = p;
+  if (lat == null && state.olaKey) {
+    try {
+      const r = await fetch(`https://api.olamaps.io/places/v1/geocode?address=${encodeURIComponent(p.full || p.name)}&api_key=${encodeURIComponent(state.olaKey)}`);
+      const g = (await r.json())?.geocodingResults?.[0]?.geometry?.location;
+      if (g) ({ lat, lng } = g);
+    } catch {}
+  }
+  if (lat != null && state.map) state.map.flyTo({ center: [lng, lat], zoom: 14.5 });
+  else status('Could not find that place on the map.', { error: true });
+});
+
+// ---------- discovery: search the visible map area, only for what hasn't been searched yet ----------
+let discoverTimer = null, discoverCtl = null;
+function scheduleDiscover() { clearTimeout(discoverTimer); discoverTimer = setTimeout(discover, 450); }
+
+function fetchCats() {
+  const real = [...state.cats].filter((id) => !CATEGORY[id].virtual);
+  if (real.length) return real;
+  if (state.cats.size && !state.cats.has('nearby')) return []; // only Favorites picked: nothing to fetch
+  return DEFAULT_CATS;
+}
+function viewArea() {
+  if (!state.map) return null;
+  const c = state.map.getCenter(), b = state.map.getBounds(), ne = b.getNorthEast();
+  return { lat: c.lat, lng: c.lng, r: Math.min(50, Math.max(1, km(c, { lat: ne.lat, lng: ne.lng }) * 0.9)), zoom: state.map.getZoom() };
+}
+// An earlier search covers this view when its circle contains the view and it was at a similar scale
+// (zooming in on a city searches again to get the local places a wide search can't return).
+const covers = (cv, a) => km(cv, a) + a.r <= cv.r * 1.05 + 0.2 && cv.r <= Math.max(3, a.r * 2.5);
+
+async function discover() {
+  updateCityName();
+  const a = viewArea();
+  if (!a) return render();
+  if (a.zoom < MIN_DISCOVER_ZOOM || !isInIndia(a.lat, a.lng)) return render();
+  const want = fetchCats();
+  const missing = state.q
+    ? (state.coverage.some((cv) => cv.q === state.q.toLowerCase() && covers(cv, a)) ? [] : ['q'])
+    : want.filter((cat) => !state.coverage.some((cv) => !cv.q && cv.cats.includes(cat) && covers(cv, a)));
+  if (!missing.length) return render();
+  discoverCtl?.abort(); discoverCtl = new AbortController();
+  const params = new URLSearchParams({ lat: a.lat.toFixed(5), lng: a.lng.toFixed(5), radius: a.r.toFixed(1) });
+  if (state.q) params.set('q', state.q); else params.set('cats', missing.join(','));
+  state.loading++; state.lastError = ''; render();
+  try {
+    const r = await fetch(`/api/places?${params}`, { signal: discoverCtl.signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      state.lastError = j.error === 'NO_MAP_KEY' ? 'Venues come from Ola Maps, and the Ola Maps key is not set on this site yet.'
+        : j.error === 'OLA_ERROR' ? `Ola Maps refused the venue search (error ${j.olaStatus || 'unknown'}). ${[401, 403].includes(j.olaStatus) ? `Add ${location.host} to the key's allowed domains in Krutrim Cloud.` : 'Try again in a moment.'}`
+          : `Could not load venues (${r.status}). Try again in a moment.`;
+      console.error('Place search failed', j);
+    } else {
+      state.coverage.push({ lat: j.centre.lat, lng: j.centre.lng, r: j.radiusKm, cats: state.q ? [] : missing, q: state.q ? state.q.toLowerCase() : null });
+      if (state.coverage.length > 60) state.coverage.splice(0, state.coverage.length - 60);
+      for (const v of j.venues) mergeVenue(v, state.q);
+      trimCache();
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') { state.lastError = 'Could not load venues. Check your connection.'; console.error(e); }
+  } finally { state.loading--; render(); }
+}
+
+function mergeVenue(v, fromQ) {
+  const k = keyOf(v);
+  const old = state.venues.get(k);
+  if (!old) { state.venues.set(k, { ...v, fromQ: fromQ ? [fromQ.toLowerCase()] : [] }); return; }
+  // Same place found by another search: keep the strongest evidence for each category.
+  const cats = new Map(old.cats.map((c) => [c.id, c]));
+  for (const c of v.cats || []) if (!cats.has(c.id) || cats.get(c.id).score < c.score) cats.set(c.id, c);
+  const merged = [...cats.values()].sort((x, y) => y.score - x.score);
+  Object.assign(old, { ...v, id: typeof old.id === 'number' ? old.id : v.id, cats: merged, primary: merged[0]?.id ?? v.primary,
+    ambiguous: !merged.length || merged[0].conf === 'medium' });
+  if (fromQ && !old.fromQ.includes(fromQ.toLowerCase())) old.fromQ.push(fromQ.toLowerCase());
+}
+function trimCache() {
+  if (state.venues.size <= 900) return;
+  const c = state.map.getCenter();
+  const far = [...state.venues.entries()].sort((a, b) => km(c, b[1]) - km(c, a[1])).slice(0, state.venues.size - 700);
+  for (const [k] of far) if (!state.favorites.has(k)) state.venues.delete(k);
+}
+
+// ---------- which venues to show ----------
+function distanceOf(v) {
+  const from = state.user || (state.map ? state.map.getCenter() : null);
+  return from ? km(from, v) : null;
+}
+function visibleVenues() {
+  const real = [...state.cats].filter((id) => !CATEGORY[id].virtual);
+  const wantFav = state.cats.has('favorites'), wantNear = state.cats.has('nearby');
+  const bounds = state.map?.getBounds();
+  const inView = (v) => !bounds || bounds.contains([+v.lng, +v.lat]);
+  const out = new Map();
+  if (state.map && state.map.getZoom() >= MIN_DISCOVER_ZOOM) {
+    for (const [k, v] of state.venues) {
+      if (!inView(v)) continue;
+      if (state.q) { if (v.fromQ.includes(state.q.toLowerCase()) || v.name.toLowerCase().includes(state.q.toLowerCase())) out.set(k, v); continue; }
+      const ids = (v.cats || []).map((c) => c.id);
+      const near = state.user && km(state.user, v) <= NEARBY_KM;
+      let ok;
+      if (real.length) ok = ids.some((id) => real.includes(id)) && (!wantNear || near);
+      else if (wantNear) ok = (ids.length > 0 || v.source === 'user') && near;
+      else ok = !state.cats.size && (ids.length > 0 || v.source === 'user'); // nothing picked: everything; only Favorites: none here
+      if (ok) out.set(k, v);
+    }
+  }
+  if (wantFav) for (const [k, f] of state.favorites) out.set(k, state.venues.get(k) || f);
+  let list = [...out.entries()].map(([k, v]) => ({ ...v, key: k, dist: distanceOf(v) }));
+  const f = state.filters;
+  if (f.text) list = list.filter((v) => `${v.name} ${v.address || ''}`.toLowerCase().includes(f.text.toLowerCase()));
+  if (f.open) list = list.filter((v) => v.open_now === true);
+  if (f.rated) list = list.filter((v) => ratingOf(v) >= 4);
+  if (f.within) list = list.filter((v) => v.dist !== null && v.dist <= f.within);
+  const conf = (v) => (v.cats?.[0]?.conf === 'high' || v.cats?.[0]?.conf === 'manual' ? 1 : 0);
+  const sorters = {
+    relevance: (a, b) => conf(b) - conf(a) || (ratingOf(b) >= 4) - (ratingOf(a) >= 4) || (a.dist ?? 1e9) - (b.dist ?? 1e9),
+    nearest: (a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9),
+    rating: (a, b) => (ratingOf(b) ?? -1) - (ratingOf(a) ?? -1) || (a.dist ?? 1e9) - (b.dist ?? 1e9),
+    name: (a, b) => a.name.localeCompare(b.name),
+  };
+  return list.sort(sorters[state.sort] || sorters.relevance);
+}
+function ratingOf(v) {
+  if (v.u_rating != null) return Number(v.u_rating);
+  if (v.g_rating != null) return Number(v.g_rating);
+  return null;
+}
+function ratingText(v) {
+  if (v.u_rating != null) return `★ ${Number(v.u_rating).toFixed(1)} · ${v.u_count || 0} here`;
+  if (v.g_rating != null) return `★ ${Number(v.g_rating).toFixed(1)}${v.g_count ? ` (${v.g_count})` : ''} · ${v.source === 'ola' || String(v.id).startsWith('ola:') ? 'Ola Maps' : 'Google'}`;
   return '';
 }
-
-function distanceLabel(venue) {
-  return venue.distance_km === null || venue.distance_km === undefined ? '' : `${Number(venue.distance_km).toFixed(1)} km`;
+const catOf = (v) => CATEGORY[v.primary] || CATEGORY[TYPE_TO_CAT[v.type]] || CATEGORY.bars;
+const distText = (v) => (v.dist == null ? '' : v.dist < 1 ? `${Math.round(v.dist * 1000)} m` : `${v.dist.toFixed(1)} km`);
+function locality(v) {
+  const parts = String(v.address || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length >= 3) return parts.slice(-3, -1).join(', ').replace(/\b\d{6}\b/, '').trim();
+  return parts.slice(-2).join(', ');
 }
-
-function hoursSummary(venue) {
-  if (Array.isArray(venue.g_hours) && venue.g_hours.length) return venue.g_hours[0];
-  return venue.opening_hours || '';
-}
-
-// Compact facts shown on each list card, so people can judge a place before opening it.
-function cardDetails(venue) {
-  const facts = [];
-  if (venue.source === 'user' && !venue.verified) facts.push('<span class="fact">Added by a user, not yet checked</span>');
-  if (String(venue.source).startsWith('ola')) facts.push('<span class="fact">Ola Maps</span>');
-  const rating = ratingLabel(venue);
-  if (rating) facts.push(`<span class="fact fact-rating">${esc(rating)}</span>`);
-  const hours = hoursSummary(venue);
-  if (hours) facts.push(`<span class="fact">${esc(hours)}</span>`);
-  const alcohol = venue.serves_alcohol === 'TAKEAWAY' ? 'Take-away only' : venue.serves_alcohol === 'YES' ? 'Serves alcohol' : '';
-  if (alcohol) facts.push(`<span class="fact">${alcohol}</span>`);
-  if (venue.phone) facts.push(`<span class="fact">${esc(venue.phone)}</span>`);
-  const amenities = (venue.amenities || []).slice(0, 3).map((amenity) => `<span class="fact">${esc(amenity)}</span>`);
-  const all = [...facts, ...amenities];
-  return all.length ? `<span class="card-facts">${all.join('')}</span>` : '';
-}
-
-// Hover (or focus) preview on a map pin: name, type, distance, rating and hours.
-function previewHtml(venue) {
-  const type = TYPES[venue.type] || { label: venue.type, group: 'cafes' };
-  const rating = ratingLabel(venue);
-  const hours = hoursSummary(venue);
-  return `<div class="preview">
-    <span class="tag" style="background:${GROUPS[type.group][0]}">${esc(type.label)}</span>
-    <strong>${esc(venue.name)}</strong>
-    <span>${[distanceLabel(venue), rating].filter(Boolean).map(esc).join(' · ')}</span>
-    ${hours ? `<span>${esc(hours)}</span>` : ''}
-    <span class="preview-open">Open for details</span>
-  </div>`;
-}
-
-async function searchVenues() {
-  const searchId = ++state.searchId;
-  const params = new URLSearchParams({
-    radius: String(state.radiusKm),
-    category: state.category,
-    q: state.q.slice(0, 60)
+function badges(v, max = 3) {
+  const list = (v.cats || []).slice(0, max).map((c) => {
+    const cat = CATEGORY[c.id];
+    const label = c.id === 'bevco' && isPremiumBevco(v.name) ? 'Premium BEVCO' : (cat.short || cat.label);
+    return `<span class="badge" style="--c:${cat.color}" title="${c.conf === 'medium' ? 'Likely: from the Ola Maps search, not confirmed' : 'Confirmed by name or place type'}">${cat.icon} ${esc(label)}${c.conf === 'medium' ? '<i>?</i>' : ''}</span>`;
   });
-  if (state.centre.source === 'user') {
-    params.set('lat', String(state.centre.lat));
-    params.set('lng', String(state.centre.lng));
+  if (!list.length) list.push('<span class="badge muted">Category unconfirmed</span>');
+  if (v.source === 'user' && !v.verified) list.push('<span class="badge muted">Added by a traveller</span>');
+  return list.join('');
+}
+
+// ---------- render: markers, list, pill ----------
+let lastVisible = [];
+function render() {
+  const list = visibleVenues();
+  lastVisible = list;
+  renderMarkers(list);
+  renderList(list);
+  const wide = !state.map || state.map.getZoom() < MIN_DISCOVER_ZOOM;
+  const pill = $('#list-pill');
+  pill.innerHTML = state.loading ? '<span class="spin"></span> Finding venues…'
+    : wide ? '' : `☰ ${list.length} ${list.length === 1 ? 'place' : 'places'} here · Show list`;
+  pill.hidden = state.panelOpen || !state.mapLoaded || (wide && !state.loading);
+  if (state.lastError) status(state.lastError, { error: true, sticky: true });
+  else if ($('#map-status').classList.contains('error') && state.mapLoaded) status('');
+  $('#f-open').hidden = !list.some((v) => v.open_now !== null && v.open_now !== undefined) && !state.filters.open;
+  $('#f-rated').hidden = !list.some((v) => ratingOf(v) !== null) && !state.filters.rated;
+}
+
+function pinEl(v) {
+  const cat = catOf(v);
+  const el = document.createElement('div');
+  el.className = 'pinwrap';
+  el.innerHTML = `<div class="pin${state.selectedKey === v.key ? ' sel' : ''}${v.ambiguous ? ' unsure' : ''}" style="--c:${cat.color}"><span>${cat.icon}</span></div>`;
+  el.title = v.name;
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.setAttribute('aria-label', `${v.name}, ${cat.label}`);
+  el.addEventListener('click', (e) => { e.stopPropagation(); select(v.key, { from: 'map' }); });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') select(v.key, { from: 'map' }); });
+  return el;
+}
+function renderMarkers(list) {
+  if (!state.map || !state.olaMaps) return;
+  for (const m of state.markers) m.remove();
+  state.markers = [];
+  state.markerByKey = new Map();
+  // Simple screen-space clustering: venues closer than ~52 px share one bubble (off when zoomed right in).
+  const z = state.map.getZoom();
+  const cell = z >= 16 ? 0 : 52;
+  const groups = new Map();
+  for (const v of list) {
+    if (!Number.isFinite(+v.lat)) continue;
+    if (!cell || v.key === state.selectedKey) { groups.set(`s:${v.key}`, [v]); continue; }
+    const p = state.map.project([+v.lng, +v.lat]);
+    const g = `${Math.floor(p.x / cell)}:${Math.floor(p.y / cell)}`;
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(v);
   }
-  $('#count').textContent = 'Finding nearby places on Ola Maps…';
-  try {
-    // Venues come from Ola Maps (via the Worker), plus places travellers added.
-    const response = await fetch(`/api/places?${params}`);
-    const result = await response.json().catch(() => ({}));
-    if (searchId !== state.searchId) return;
-    if (!response.ok) {
-      const why = result.error === 'NO_MAP_KEY'
-        ? 'Places come from Ola Maps, and the Ola Maps key is not set on this site yet.'
-        : result.error === 'OLA_ERROR'
-          ? `Ola Maps refused the search (error ${result.olaStatus || 'unknown'}). ${[401, 403].includes(result.olaStatus) ? `Check the key and add ${location.host} to its allowed domains in Krutrim Cloud.` : 'Try again in a moment.'}`
-          : `Could not load places (${response.status}). Try again in a moment.`;
-      state.venues = [];
-      renderList();
-      $('#count').textContent = why;
-      console.error('Place search failed', result);
-      return;
+  for (const vs of groups.values()) {
+    if (vs.length === 1) {
+      const v = vs[0];
+      const mk = state.olaMaps.addMarker({ element: pinEl(v), anchor: 'bottom' }).setLngLat([+v.lng, +v.lat]).addTo(state.map);
+      state.markers.push(mk); state.markerByKey.set(v.key, mk);
+      continue;
     }
-    state.centre = result.centre;
-    state.venues = result.venues;
-    state.radiusKm = result.radiusKm;
-    state.listLimit = 50;
-    renderList();
-    updateMap();
-  } catch (error) {
-    if (searchId === state.searchId) $('#count').textContent = 'Could not load places. Try again in a moment.';
-    console.error(error);
+    const lng = vs.reduce((s, v) => s + +v.lng, 0) / vs.length, lat = vs.reduce((s, v) => s + +v.lat, 0) / vs.length;
+    const el = document.createElement('button');
+    el.type = 'button'; el.className = 'cluster';
+    el.style.setProperty('--n', Math.min(1, vs.length / 30));
+    el.innerHTML = `<span>${vs.length}</span>`;
+    el.setAttribute('aria-label', `${vs.length} venues here, zoom in`);
+    el.addEventListener('click', (e) => { e.stopPropagation(); fitTo(vs); });
+    const mk = state.olaMaps.addMarker({ element: el }).setLngLat([lng, lat]).addTo(state.map);
+    state.markers.push(mk);
+    for (const v of vs) state.markerByKey.set(v.key, mk);
+  }
+  if (state.user) {
+    if (!state.userMarker) {
+      const el = document.createElement('div'); el.className = 'you'; el.setAttribute('aria-label', 'You are here');
+      state.userMarker = state.olaMaps.addMarker({ element: el }).setLngLat([state.user.lng, state.user.lat]).addTo(state.map);
+    } else state.userMarker.setLngLat([state.user.lng, state.user.lat]);
   }
 }
 
-// An Ola place gets saved the first time it is opened, then it behaves like any other venue.
-async function saveOlaPlace(venue) {
-  const r = await fetch('/api/venues/from-map', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ placeId: venue.placeId, name: venue.name, type: venue.type, address: venue.address, lat: venue.lat, lng: venue.lng })
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || !j.id) throw new Error(j.error || `Could not open this place (${r.status})`);
-  state.markers.get(String(venue.id))?.remove();
-  state.markers.delete(String(venue.id));
-  venue.id = j.id; venue.source = 'ola-saved';
-  return j.id;
+function cardHtml(v, i) {
+  const cat = catOf(v);
+  const fav = state.favorites.has(v.key);
+  const meta = [locality(v), distText(v), ratingText(v), v.open_now === true ? '<b class="open">Open now</b>' : v.open_now === false ? '<b class="closed">Closed now</b>' : '',
+    v.price_level ? '₹'.repeat(Math.max(1, Math.min(4, v.price_level))) : ''].filter(Boolean);
+  return `<li style="--i:${Math.min(i, 12)}"><article class="card${state.selectedKey === v.key ? ' sel' : ''}" data-key="${esc(v.key)}" tabindex="0">
+    <div class="thumb" style="--c:${cat.color}" aria-hidden="true"><span>${cat.icon}</span></div>
+    <div class="card-body">
+      <div class="card-row"><h3>${esc(v.name)}</h3>
+        <button class="fav${fav ? ' on' : ''}" type="button" data-fav aria-pressed="${fav}" aria-label="${fav ? 'Remove from' : 'Save to'} favorites">${fav ? '♥' : '♡'}</button></div>
+      <div class="badges">${badges(v, 2)}</div>
+      <div class="meta">${meta.map((m) => (m.startsWith('<b') ? m : esc(m))).join('<span class="dot">·</span>')}</div>
+      <button class="details-btn" type="button" data-details>View details →</button>
+    </div></article></li>`;
 }
-
-function setDefaultLocation() {
-  state.centre = { ...DEFAULT_CENTRE };
-  $('#location-status').textContent = 'Location is off. Showing places around Kochi. Allow location to see places near you.';
-  searchVenues();
-  updateVenueDistance();
-}
-
-// Live location, like ParkPal: ask once, then follow the person as they move. The "You are here" pin moves with
-// them, and nearby places are searched again after they have moved about 400 m. Coordinates stay in the browser
-// except as the centre of the place search; they are never stored.
-let locationWatch = null;
-let lastSearchedAt = null;
-
-function movedKm(a, b) {
-  if (!a || !b) return Infinity;
-  const r = (d) => d * Math.PI / 180;
-  const x = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
-}
-
-function onPosition(position, { recentre = false } = {}) {
-  const { latitude, longitude } = position.coords;
-  if (!isInIndia(latitude, longitude)) {
-    if (state.centre.source !== 'user') {
-      setDefaultLocation();
-      $('#location-status').textContent = "You're outside India. Showing places around Kochi.";
-    }
-    return;
+function renderList(list) {
+  const wide = !state.map || state.map.getZoom() < MIN_DISCOVER_ZOOM;
+  const names = [...state.cats].map((id) => CATEGORY[id].short || CATEGORY[id].label);
+  const what = state.q ? `“${state.q}”` : names.length ? names.join(' + ') : 'Nightlife';
+  $('#count').textContent = state.loading && !list.length ? `Finding ${what.toLowerCase()}…` : `${what} · ${list.length} ${list.length === 1 ? 'place' : 'places'}`;
+  if (!state.panelOpen) return;
+  const ul = $('#list');
+  if (state.loading && !list.length) {
+    ul.innerHTML = Array.from({ length: 6 }, () => '<li><div class="card skeleton"><div class="thumb"></div><div class="card-body"><i></i><i></i><i></i></div></div></li>').join('');
+    $('#more').hidden = true; return;
   }
-  const first = state.centre.source !== 'user';
-  state.centre = { lat: latitude, lng: longitude, source: 'user' };
-  state.centreMarker?.setLngLat([longitude, latitude]);
-  updateVenueDistance();
-  if (first || recentre || movedKm(lastSearchedAt, state.centre) > 0.4) {
-    lastSearchedAt = { ...state.centre };
-    $('#location-status').textContent = `Live location on. Showing places within ${state.radiusKm} km of you.`;
-    searchVenues();
+  if (!list.length) {
+    const msg = state.cats.has('favorites') && state.cats.size === 1 ? 'No favorites yet. Tap ♡ on any venue to save it here.'
+      : wide ? 'Zoom in or pick a city to see venues.'
+        : state.cats.has('nearby') && !state.user ? 'Turn on location to see what is near you.'
+          : state.lastError || 'No matching venues in this map area. Zoom out, move the map, or try another category.';
+    ul.innerHTML = `<li class="empty"><span aria-hidden="true">🌙</span><p>${esc(msg)}</p>${wide ? '<button class="btn" type="button" data-open-cities>Choose a city</button>' : ''}</li>`;
+    $('#more').hidden = true; return;
   }
-  if ((first || recentre) && state.map) state.map.flyTo({ center: [longitude, latitude], zoom: 14 });
+  ul.innerHTML = list.slice(0, state.listLimit).map(cardHtml).join('');
+  $('#more').hidden = list.length <= state.listLimit;
+}
+$('#more').onclick = () => { state.listLimit += 40; renderList(lastVisible); };
+
+// ---------- selection: map pin <-> card <-> preview ----------
+function select(key, { from = 'list' } = {}) {
+  state.selectedKey = key;
+  document.querySelectorAll('.card.sel').forEach((c) => c.classList.remove('sel'));
+  const v = lastVisible.find((x) => x.key === key);
+  renderMarkers(lastVisible);
+  const pv = $('#preview');
+  if (!v) { pv.hidden = true; return; }
+  const card = document.querySelector(`.card[data-key="${CSS.escape(key)}"]`);
+  card?.classList.add('sel');
+  if (from === 'map' && card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  // The list only holds venues in view, so the map only pans if the pin sits under the floating controls.
+  if (from === 'list' && state.map) {
+    const p = state.map.project([+v.lng, +v.lat]), box = $('#map').getBoundingClientRect();
+    if (p.y < 110 || p.y > box.height - 20 || p.x < 20 || p.x > box.width - 64) state.map.easeTo({ center: [+v.lng, +v.lat], duration: 500 });
+  }
+  if (state.panelOpen && card) { pv.hidden = true; return; }
+  const cat = catOf(v);
+  pv.innerHTML = `<div class="thumb sm" style="--c:${cat.color}" aria-hidden="true"><span>${cat.icon}</span></div>
+    <div class="pv-body"><b>${esc(v.name)}</b><span>${[cat.short || cat.label, distText(v), ratingText(v)].filter(Boolean).map(esc).join(' · ')}</span></div>
+    <button class="btn primary sm" type="button" data-details>Details</button>`;
+  pv.dataset.key = key;
+  pv.hidden = false;
+}
+$('#preview').addEventListener('click', (e) => { if (e.target.closest('[data-details]')) openDetails($('#preview').dataset.key); });
+
+const listEl = $('#list');
+listEl.addEventListener('click', (e) => {
+  if (e.target.closest('[data-open-cities]')) return openCities();
+  const card = e.target.closest('.card[data-key]'); if (!card) return;
+  const key = card.dataset.key;
+  if (e.target.closest('[data-fav]')) return toggleFav(key, e.target.closest('[data-fav]'));
+  if (e.target.closest('[data-details]') || state.selectedKey === key) return openDetails(key);
+  select(key, { from: 'list' });
+});
+listEl.addEventListener('keydown', (e) => {
+  const card = e.target.closest('.card[data-key]');
+  if (card && e.key === 'Enter' && e.target === card) openDetails(card.dataset.key);
+});
+listEl.addEventListener('pointerover', (e) => {
+  const card = e.target.closest('.card[data-key]');
+  document.querySelectorAll('.pin.hl, .cluster.hl').forEach((p) => p.classList.remove('hl'));
+  if (!card) return;
+  const el = state.markerByKey?.get(card.dataset.key)?.getElement();
+  (el?.querySelector('.pin') || el)?.classList.add('hl');
+});
+
+function toggleFav(key, btn) {
+  const v = state.venues.get(key) || state.favorites.get(key) || lastVisible.find((x) => x.key === key);
+  if (!v) return;
+  if (state.favorites.has(key)) state.favorites.delete(key);
+  else state.favorites.set(key, { id: v.id, placeId: v.placeId, name: v.name, lat: v.lat, lng: v.lng, address: v.address, type: v.type, cats: v.cats, primary: v.primary, source: v.source, g_rating: v.g_rating ?? null });
+  store.set('nv_favorites', [...state.favorites.entries()]);
+  if (btn) { const on = state.favorites.has(key); btn.classList.toggle('on', on); btn.textContent = on ? '♥' : '♡'; btn.setAttribute('aria-pressed', on); }
+  if (state.cats.has('favorites')) render();
 }
 
-function onLocationError(error) {
-  if (state.centre.source === 'user') return; // keep the last known position
-  setDefaultLocation();
-  if (error?.code === 1) {
-    $('#location-status').textContent = 'Location is blocked. Allow location for this site in your browser settings to see places near you. Showing Kochi for now.';
-  }
+// ---------- filters & sort ----------
+const sortEl = $('#sort'), withinEl = $('#within'), nameEl = $('#name-filter');
+sortEl.value = state.sort; withinEl.value = String(state.filters.within || 0); nameEl.value = state.filters.text || '';
+sortEl.onchange = () => { state.sort = sortEl.value; persist(); render(); };
+withinEl.onchange = () => { state.filters.within = Number(withinEl.value); persist(); render(); };
+let nameTimer;
+nameEl.oninput = () => { clearTimeout(nameTimer); nameTimer = setTimeout(() => { state.filters.text = nameEl.value.trim(); persist(); render(); }, 200); };
+for (const [id, k] of [['#f-open', 'open'], ['#f-rated', 'rated']]) {
+  const b = $(id); b.setAttribute('aria-pressed', String(!!state.filters[k]));
+  b.onclick = () => { state.filters[k] = !state.filters[k]; b.setAttribute('aria-pressed', String(state.filters[k])); persist(); render(); };
 }
 
+// ---------- live location (memory only; never sent except as a search centre, never stored) ----------
+let watchId = null;
+function onPosition(p, { recentre = false } = {}) {
+  const { latitude: lat, longitude: lng } = p.coords;
+  if (!isInIndia(lat, lng)) { if (recentre) status("You're outside India. Pick a city instead."); return; }
+  const first = !state.user;
+  state.user = { lat, lng };
+  if (state.userMarker) state.userMarker.setLngLat([lng, lat]);
+  if ((first && !state.view) || recentre) state.map?.flyTo({ center: [lng, lat], zoom: 14, speed: 1.6 });
+  if (first || recentre) status('Live location on. Your location stays on this device.');
+  render();
+}
+function onLocationError(err, recentre) {
+  if (state.user) return;
+  if (recentre) status(err?.code === 1 ? 'Location is blocked. Allow it in your browser settings, or pick a city.' : 'Could not get your location. Pick a city instead.', { error: true });
+  // No location: go to the last city the person picked, otherwise stay on the India-wide view.
+  if (!state.view && !recentre) { const last = CITIES.find((c) => c.name === store.get('nv_city', null)); if (last) goToCity(last); }
+}
 function requestLocation({ recentre = false } = {}) {
-  if (!navigator.geolocation) {
-    setDefaultLocation();
-    return;
-  }
-  $('#location-status').textContent = 'Finding your live location…';
-  navigator.geolocation.getCurrentPosition((p) => onPosition(p, { recentre }), onLocationError,
+  if (!navigator.geolocation) return onLocationError(null, recentre);
+  if (recentre) status('Finding your location…', { sticky: true });
+  navigator.geolocation.getCurrentPosition((p) => onPosition(p, { recentre }), (e) => onLocationError(e, recentre),
     { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
-  if (locationWatch === null) {
-    locationWatch = navigator.geolocation.watchPosition((p) => onPosition(p), () => {},
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 15000 });
-  }
+  if (watchId === null) watchId = navigator.geolocation.watchPosition((p) => onPosition(p), () => {}, { enableHighAccuracy: true, timeout: 20000, maximumAge: 15000 });
 }
 
-async function navigateToVenue(id) {
-  const venue = state.venues.find((item) => String(item.id) === String(id));
-  if (venue && String(venue.id).startsWith('ola:')) {
+// ---------- full-screen venue page ----------
+const venuePage = $('#venue-page');
+async function openDetails(key) {
+  const v = lastVisible.find((x) => x.key === key) || state.venues.get(key) || state.favorites.get(key);
+  if (!v) return;
+  select(key, { from: 'none' });
+  let id = v.id;
+  if (String(id).startsWith('ola:')) {
     try {
-      id = await saveOlaPlace(venue);
-      renderList(); updateMap();
-    } catch (error) {
-      $('#count').textContent = error.message;
-      return;
-    }
+      const r = await fetch('/api/venues/from-map', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ placeId: v.placeId, name: v.name, type: v.type, address: v.address, lat: v.lat, lng: v.lng }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.id) throw new Error(j.error || r.status);
+      id = j.id;
+      const live = state.venues.get(key); if (live) live.id = id;
+      const fav = state.favorites.get(key); if (fav) { fav.id = id; store.set('nv_favorites', [...state.favorites.entries()]); }
+    } catch (e) { status(`Could not open this place (${e.message}). Try again.`, { error: true }); return; }
   }
-  if (venue && hasCoordinates(venue) && state.map) {
-    state.map.flyTo({ center: [Number(venue.lng), Number(venue.lat)], zoom: 15 });
-  }
-  const target = `#/venue/${encodeURIComponent(id)}`;
-  if (location.hash === target) {
-    routeFromHash();
-    return;
-  }
-  history.pushState({ kvVenueRoute: true }, '', target);
+  state.detailFrom = { ...v, id, key };
+  state.listScroll = $('#panel-body').scrollTop;
+  history.pushState({ nvVenue: true }, '', `#/venue/${encodeURIComponent(id)}`);
   routeFromHash();
 }
 
-// ---------- filters ----------
-const chips = $('#chips');
-chips.innerHTML = FILTERS.map(([id, l]) => `<button class="chip pop" data-f="${id}" aria-pressed="${id === 'all'}">${l}</button>`).join('');
-chips.onclick = (e) => {
-  const b = e.target.closest('[data-f]'); if (!b) return;
-  state.category = b.dataset.f;
-  chips.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', c === b));
-  searchVenues();
-};
-let queryTimer;
-$('#q').addEventListener('input', (e) => {
-  clearTimeout(queryTimer);
-  queryTimer = setTimeout(() => {
-    state.q = e.target.value;
-    searchVenues();
-  }, 300);
-});
-$('#radius').addEventListener('change', (e) => {
-  state.radiusKm = Number(e.target.value);
-  if (state.centre.source === 'user') $('#location-status').textContent = `Showing places within ${state.radiusKm} km of you`;
-  searchVenues();
-});
-$('#locate').addEventListener('click', () => requestLocation({ recentre: true }));
-$('#widen').addEventListener('click', () => {
-  state.radiusKm = 20;
-  $('#radius').value = '20';
-  if (state.centre.source === 'user') $('#location-status').textContent = 'Showing places within 20 km of you';
-  searchVenues();
-});
-$('#more').addEventListener('click', () => {
-  state.listLimit += 50;
-  renderList();
-});
-$('#list').addEventListener('click', (e) => {
-  const card = e.target.closest('button[data-id]');
-  if (!card) return;
-  const venue = state.venues.find((item) => String(item.id) === card.dataset.id);
-  if (venue && hasCoordinates(venue) && state.map) {
-    state.map.flyTo({ center: [Number(venue.lng), Number(venue.lat)], zoom: 15 });
-  }
-  navigateToVenue(card.dataset.id);
-});
-$('#list').addEventListener('pointerover', (e) => {
-  const card = e.target.closest('button[data-id]');
-  if (card && !card.contains(e.relatedTarget)) setHighlighted(card.dataset.id, true);
-});
-$('#list').addEventListener('pointerout', (e) => {
-  const card = e.target.closest('button[data-id]');
-  if (card && !card.contains(e.relatedTarget)) setHighlighted(card.dataset.id, false);
-});
-
-// ---------- venue page and hash routing ----------
-const homeView = $('#home-view');
-const venuePage = $('#venue-page');
-
 function closeVenuePage() {
   stopChatTimers();
-  if (state.ws) {
-    const ws = state.ws;
-    state.ws = null;
-    ws.close();
-  }
-  state.activeVenueId = null;
-  state.currentVenue = null;
+  if (state.ws) { const ws = state.ws; state.ws = null; ws.close(); }
+  state.activeVenueId = null; state.currentVenue = null;
 }
-
 function routeFromHash() {
   const match = location.hash.match(/^#\/venue\/(\d+)$/);
   const lounge = location.hash === '#/lounge';
   const venueId = lounge ? '0' : match ? match[1] : null;
   const routeKey = venueId ? `venue:${venueId}` : 'home';
-  if (state.routeKey === routeKey) {
-    if (!venueId && state.map) requestAnimationFrame(() => { state.map.resize(); updateMap(); });
-    return;
-  }
+  if (state.routeKey === routeKey) return;
   state.routeKey = routeKey;
-
+  closeVenuePage();
   if (!venueId) {
-    closeVenuePage();
-    homeView.hidden = false;
-    venuePage.hidden = true;
-    if (state.map) requestAnimationFrame(() => { state.map.resize(); updateMap(); });
+    document.body.classList.remove('detail-open');
+    venuePage.hidden = true; venuePage.innerHTML = '';
+    requestAnimationFrame(() => {
+      state.map?.resize(); render();
+      if (state.listScroll != null) { $('#panel-body').scrollTop = state.listScroll; state.listScroll = null; }
+    });
     return;
   }
-
-  closeVenuePage();
   state.activeVenueId = venueId;
-  homeView.hidden = true;
+  document.body.classList.add('detail-open');
   venuePage.hidden = false;
-  venuePage.innerHTML = '<p>Loading venue…</p>';
-  window.scrollTo(0, 0);
+  venuePage.scrollTo(0, 0);
   if (lounge) renderLounge(); else loadVenue(venueId);
 }
-
-function backToHome() {
-  if (history.state?.kvVenueRoute) {
-    history.back();
-  } else {
-    history.replaceState({ kvHomeRoute: true }, '', '#/');
-    routeFromHash();
-  }
+function backToDiscovery() {
+  if (history.state?.nvVenue) history.back();
+  else { history.replaceState({}, '', '#/'); routeFromHash(); }
 }
+window.addEventListener('popstate', routeFromHash);
+window.addEventListener('hashchange', routeFromHash);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.activeVenueId && !gate.offsetParent) backToDiscovery(); });
 
-function distanceFromCentre(venue) {
-  if (!hasCoordinates(venue)) return null;
-  const radians = (degrees) => degrees * Math.PI / 180;
-  const lat1 = radians(state.centre.lat), lat2 = radians(Number(venue.lat));
-  const deltaLat = lat2 - lat1, deltaLng = radians(Number(venue.lng) - state.centre.lng);
-  const a = Math.sin(deltaLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLng / 2) ** 2;
-  return 6371.0088 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function updateVenueDistance() {
-  const target = $('#venue-distance');
-  if (!target || !state.currentVenue) return;
-  const distance = distanceFromCentre(state.currentVenue);
-  target.textContent = distance === null ? 'Distance unavailable'
-    : `${distance.toFixed(1)} km from ${state.centre.source === 'user' ? 'you' : 'Kochi'}`;
-}
-
-function safeWebsite(value) {
-  if (!value) return null;
+async function loadVenue(id) {
+  venuePage.innerHTML = `<div class="vp-loading"><div class="cover skeleton"></div><div class="vp-wrap"><i class="sk"></i><i class="sk"></i><i class="sk short"></i></div></div>`;
   try {
-    const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(value) ? value : `https://${value}`);
-    return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
-  } catch {
-    return null;
+    const r = await fetch(`/api/venues/${encodeURIComponent(id)}`);
+    if (!r.ok) throw new Error(`Could not load this place (${r.status}).`);
+    const row = await r.json();
+    if (state.activeVenueId !== String(id)) return;
+    const from = state.detailFrom && String(state.detailFrom.id) === String(id) ? state.detailFrom : null;
+    const c = classifyVenue({ name: row.name, address: row.address, dbType: row.type });
+    const v = { ...row, ...(from ? { cats: from.cats, primary: from.primary, ambiguous: from.ambiguous, types: from.types, open_now: from.open_now, price_level: from.price_level, placeId: from.placeId, g_rating: row.g_rating ?? from.g_rating, g_count: row.g_count ?? from.g_count, key: from.key } : { cats: c.cats, primary: c.primary || TYPE_TO_CAT[row.type], ambiguous: c.ambiguous, key: row.osm_id?.startsWith('ola:') ? `p:${row.osm_id.slice(4)}` : `id:${row.id}` }) };
+    v.dist = distanceOf(v);
+    state.currentVenue = v;
+    renderVenue(v);
+  } catch (e) {
+    if (state.activeVenueId === String(id)) venuePage.innerHTML = `<div class="vp-wrap"><button class="back-btn" type="button" data-action="back">← Back</button><p>${esc(e.message)}</p></div>`;
   }
+}
+
+const STATES = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Delhi', 'Chandigarh', 'Puducherry', 'Jammu and Kashmir', 'Ladakh'];
+function placeParts(address) {
+  const a = String(address || '');
+  const st = STATES.find((s) => a.toLowerCase().includes(s.toLowerCase())) || null;
+  const parts = a.split(',').map((s) => s.trim()).filter((s) => s && !/^\d{6}$/.test(s) && !/^india$/i.test(s));
+  const idx = st ? parts.findIndex((p) => p.toLowerCase().includes(st.toLowerCase())) : -1;
+  const city = idx > 0 ? parts[idx - 1].replace(/\s*\d{6}$/, '') : parts.length > 1 ? parts[parts.length - 1] : null;
+  return { state: st, city };
+}
+function safeUrl(value) {
+  if (!value) return null;
+  try { const u = new URL(/^[a-z][a-z\d+.-]*:/i.test(value) ? value : `https://${value}`); return ['http:', 'https:'].includes(u.protocol) ? u.href : null; } catch { return null; }
 }
 
 function renderVenue(v) {
-  const type = TYPES[v.type] || { label: v.type, group: 'cafes' };
-  const hours = Array.isArray(v.g_hours) && v.g_hours.length
-    ? v.g_hours.map(esc).join('<br>') : esc(v.opening_hours || 'Unknown, call ahead');
-  const directions = new URL('https://www.openstreetmap.org/directions');
-  directions.searchParams.set('engine', 'fossgis_osrm_car');
-  directions.searchParams.set('route', `${state.centre.lat},${state.centre.lng};${v.lat},${v.lng}`);
-  const googleReviews = v.google_place_id
-    ? `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(v.google_place_id)}`
-    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${v.name} ${v.address || ''}`.trim())}`;
-  const website = safeWebsite(v.website);
-  const alcohol = v.serves_alcohol === 'TAKEAWAY' ? 'Take-away only'
-    : v.serves_alcohol === 'YES' ? 'Yes' : v.serves_alcohol === 'NO' ? 'No' : 'Unknown';
-  const userRating = v.u_rating !== null && v.u_rating !== undefined;
-  const ourRating = userRating ? `${Number(v.u_rating).toFixed(1)} / 5 · ${v.u_count || 0} reviews` : `No ratings yet · ${v.u_count || 0} reviews`;
+  const cat = catOf(v);
+  const { city, state: st } = placeParts(v.address);
+  const hours = Array.isArray(v.g_hours) && v.g_hours.length ? v.g_hours.map(esc).join('<br>') : v.opening_hours ? esc(v.opening_hours) : null;
+  const directions = `https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}`;
+  const website = safeUrl(v.website);
+  const alcohol = v.serves_alcohol === 'TAKEAWAY' ? 'Take-away only' : v.serves_alcohol === 'YES' ? 'Yes' : v.serves_alcohol === 'NO' ? 'No' : null;
+  const fav = state.favorites.has(v.key);
+  const ratingRows = [
+    v.u_rating != null ? `<div class="stat"><b>★ ${Number(v.u_rating).toFixed(1)}</b><span>${v.u_count} review${v.u_count === 1 ? '' : 's'} here</span></div>` : '',
+    v.g_rating != null ? `<div class="stat"><b>★ ${Number(v.g_rating).toFixed(1)}</b><span>${v.g_count ? `${v.g_count} ratings · ` : ''}${v.google_place_id ? 'Google' : 'Ola Maps'}</span></div>` : '',
+    v.dist != null ? `<div class="stat"><b>${esc(distText(v))}</b><span>from ${state.user ? 'you' : 'map centre'}</span></div>` : '',
+    v.visited ? `<div class="stat"><b>${v.visited}</b><span>traveller check-ins</span></div>` : '',
+  ].filter(Boolean).join('');
+  const facts = [
+    ['Address', v.address ? esc(v.address) : null],
+    ['City', city ? esc(city) : null], ['State', st ? esc(st) : null],
+    ['Open now', v.open_now === true ? '<b class="open">Open now</b> <small>(Ola Maps)</small>' : v.open_now === false ? '<b class="closed">Closed now</b> <small>(Ola Maps)</small>' : null],
+    ['Hours', hours],
+    ['Phone', v.phone ? `<a href="tel:${encodeURIComponent(v.phone)}">${esc(v.phone)}</a>` : null],
+    ['Website', website ? `<a href="${esc(website)}" target="_blank" rel="noopener">${esc(v.website)}</a>` : null],
+    ['Price', v.price_level ? `${'₹'.repeat(Math.max(1, Math.min(4, v.price_level)))} <small>(Ola Maps)</small>` : null],
+    ['Alcohol', alcohol],
+    ['Outlet type', v.primary === 'bevco' ? (isPremiumBevco(v.name) ? 'Premium / self-service BEVCO outlet (from its name)' : 'BEVCO retail outlet') : null],
+  ].filter(([, x]) => x);
+  const missing = [!hours && v.open_now == null ? 'opening hours' : null, !v.phone ? 'phone' : null].filter(Boolean);
+  const nearby = [...state.venues.values()].filter((x) => keyOf(x) !== v.key && Number.isFinite(+x.lat) && km(v, x) < 3 && x.cats?.length)
+    .map((x) => ({ ...x, key: keyOf(x), d: km(v, x) })).sort((a, b) => a.d - b.d).slice(0, 8);
+  const source = v.osm_id?.startsWith('ola:') ? 'Ola Maps' : v.source === 'user' ? 'a traveller (not yet checked)' : v.source === 'osm' ? 'OpenStreetMap contributors' : (v.source || 'Ola Maps');
 
   venuePage.innerHTML = `
-    <header class="venue-header">
-      <button class="venue-back pop" type="button" data-action="back">Back</button>
-      <div class="venue-title">
-        <span class="tag" style="background:${GROUPS[type.group][0]}">${esc(type.label)}</span>
-        <h1>${esc(v.name)}</h1>
+    <div class="cover" style="--c:${cat.color}">
+      <div class="cover-art" aria-hidden="true"><span>${cat.icon}</span></div>
+      <div class="cover-bar">
+        <button class="glass-btn" type="button" data-action="back" aria-label="Back to the map">← Back</button>
+        <span class="cover-actions">
+          <button class="glass-btn" type="button" data-action="fav" aria-pressed="${fav}">${fav ? '♥ Saved' : '♡ Save'}</button>
+          <button class="glass-btn" type="button" data-action="share">↗ Share</button>
+        </span>
       </div>
-    </header>
-    ${v.name_ml ? `<div class="muted">${esc(v.name_ml)}</div>` : ''}
-    ${LINGO[v.type] ? `<div class="box lingo"><b>Local lingo, decoded</b><br>${esc(LINGO[v.type])}</div>` : ''}
-    <section class="venue-section">
-      <h2>At a glance</h2>
-      <div class="kv"><span>Distance</span><b id="venue-distance"></b></div>
-      <div class="kv"><span>Address</span><b>${esc(v.address || 'Not listed')}</b></div>
-      ${v.phone ? `<div class="kv"><span>Phone</span><b><a href="tel:${encodeURIComponent(v.phone)}">${esc(v.phone)}</a></b></div>` : ''}
-      ${website ? `<div class="kv"><span>Website</span><b><a href="${esc(website)}" target="_blank" rel="noopener">${esc(v.website)}</a></b></div>` : ''}
-      <div class="kv"><span>Hours</span><b>${hours}</b></div>
-      <div class="kv"><span>Alcohol policy</span><b>${alcohol}</b></div>
-      <div class="kv"><span>Been here</span><b>${v.visited || 0} travellers</b></div>
-      ${(v.amenities || []).length ? `<div class="amenities">${v.amenities.map((amenity) => `<span class="tag">${esc(amenity)}</span>`).join(' ')}</div>` : ''}
-    </section>
-    <section class="venue-section">
-      <h2>Ratings</h2>
-      <div class="rating-row"><b>Our average</b><span>${ourRating}</span></div>
-      ${v.g_rating !== null && v.g_rating !== undefined ? `<div class="rating-row"><b>Google rating</b><span>${Number(v.g_rating).toFixed(1)} / 5 · ${v.g_count || 0} ratings</span></div>` : ''}
-      <a class="google-link" href="${googleReviews}" target="_blank" rel="noopener">Read reviews on Google</a>
-    </section>
-    <div class="btnrow">
-      <a class="btn teal pop" href="${esc(directions.href)}" target="_blank" rel="noopener">Take me</a>
-      <button class="btn lime pop" type="button" data-action="chat">Join the chat</button>
+      <p class="cover-note">No photos yet</p>
     </div>
-    <div class="dry"><b>Dry day alert.</b> States have dry days and hours change. Check before you trek.</div>
-    <section class="chat" id="chat">
-      <h3>The Table <span class="muted" id="online">${v.online || 0} here now</span></h3>
-      <div class="rules"><b>House rules:</b> be nice. No phone numbers, live locations or sales pitches.</div>
-      <div id="chat-status" class="action-status" role="status" aria-live="polite"></div>
-      <div class="msgs" id="msgs" aria-live="polite"></div><div id="warn"></div>
-      <div class="compose"><input id="msgin" maxlength="500" placeholder="Say something nice (or useful)" aria-label="Message"><button id="send" class="pop" type="button">Send</button></div>
-      <div class="compose" style="border-top:0;padding-top:0"><button id="stamp" class="pop" type="button" style="background:var(--lime);flex:1">I'm here. Stamp me!</button></div>
-    </section>
-    <section class="venue-section">
-      <h2>What travellers say</h2>
-      <div id="revs"></div>
-      <div id="review-status" class="action-status" role="status" aria-live="polite"></div>
-      <form class="review" id="revform">
-        <select id="stars" aria-label="Stars"><option value="5">5 stars</option><option value="4">4 stars</option><option value="3">3 stars</option><option value="2">2 stars</option><option value="1">1 star</option></select>
-        <textarea id="revtext" maxlength="800" placeholder="Tell fellow travellers what to expect"></textarea>
-        <button type="submit" class="pop">Add my review</button>
-      </form>
-    </section>`;
-  updateVenueDistance();
+    <div class="vp-wrap">
+      <div class="vp-head">
+        <div class="badges">${badges(v, 4)}</div>
+        <h1>${esc(v.name)}</h1>
+        ${v.name_ml ? `<p class="ml">${esc(v.name_ml)}</p>` : ''}
+        <p class="sub">${esc([...new Set([city, st].filter(Boolean))].join(', ') || locality(v))}</p>
+        ${v.ambiguous ? '<p class="flag">The category comes from the Ola Maps search and is not confirmed. Spot a mistake? Say so in the chat below.</p>' : ''}
+      </div>
+      ${ratingRows ? `<div class="stats">${ratingRows}</div>` : ''}
+      <div class="cta">
+        <a class="btn primary" href="${esc(directions)}" target="_blank" rel="noopener">➜ Directions</a>
+        <button class="btn" type="button" data-action="chat">💬 Chat</button>
+        ${v.phone ? `<a class="btn" href="tel:${encodeURIComponent(v.phone)}">☎ Call</a>` : ''}
+      </div>
+      <section class="vp-card"><h2>Details</h2>
+        ${facts.map(([k, x]) => `<div class="kv"><span>${k}</span><div>${x}</div></div>`).join('')}
+        ${missing.length ? `<p class="fine">Not listed: ${missing.join(', ')}. Call ahead or check locally.</p>` : ''}
+        ${(v.amenities || []).length ? `<h3>Facilities</h3><div class="badges">${v.amenities.map((a) => `<span class="badge muted">${esc(a)}</span>`).join('')}</div>` : ''}
+        <p class="fine">Source: ${esc(source)}.</p>
+      </section>
+      ${LINGO[v.primary] ? `<section class="vp-card lingo"><h2>About ${esc(cat.label.toLowerCase())}</h2><p>${esc(LINGO[v.primary])}</p><p class="fine">General information, not specific to this place. We don't list menus, stock or prices we can't verify.</p></section>` : ''}
+      <div class="dry"><b>Dry days and timings vary by state.</b> Check before you go. Legal age only. Never drink and drive.</div>
+      ${nearby.length ? `<section class="vp-near"><h2>Nearby</h2><div class="near-row">${nearby.map((x) => { const c = catOf(x); return `<button class="near" type="button" data-near="${esc(x.key)}"><span class="thumb sm" style="--c:${c.color}">${c.icon}</span><b>${esc(x.name)}</b><small>${esc(c.short || c.label)} · ${x.d < 1 ? `${Math.round(x.d * 1000)} m` : `${x.d.toFixed(1)} km`}</small></button>`; }).join('')}</div></section>` : ''}
+      <section class="vp-card chat" id="chat">
+        <h2>The Table <span class="muted" id="online">${v.online || 0} here now</span></h2>
+        <p class="fine">House rules: be nice. No phone numbers, live locations or sales pitches.</p>
+        <div id="chat-status" class="action-status" role="status" aria-live="polite"></div>
+        <div class="msgs" id="msgs" aria-live="polite"></div><div id="warn"></div>
+        <div class="compose"><input id="msgin" maxlength="500" placeholder="Say something nice (or useful)" aria-label="Message"><button id="send" class="btn primary" type="button">Send</button></div>
+        <button id="stamp" class="btn wide" type="button">📍 I'm here, stamp me</button>
+      </section>
+      <section class="vp-card"><h2>What travellers say</h2>
+        <div id="revs"></div>
+        <div id="review-status" class="action-status" role="status" aria-live="polite"></div>
+        <form class="review" id="revform">
+          <select id="stars" aria-label="Stars"><option value="5">★★★★★</option><option value="4">★★★★</option><option value="3">★★★</option><option value="2">★★</option><option value="1">★</option></select>
+          <textarea id="revtext" maxlength="800" placeholder="Tell fellow travellers what to expect"></textarea>
+          <button type="submit" class="btn primary">Add my review</button>
+        </form>
+      </section>
+      <p class="fine center">Not affiliated with BEVCO or any venue. Information only: we don't sell or deliver alcohol.</p>
+    </div>`;
   loadReviews(v.id);
   startChat(v);
 }
 
-// The common chat: one room for everyone on the site, on top of each venue's own chat.
 async function renderLounge() {
   state.currentVenue = null;
-  venuePage.innerHTML = `<button class="venue-back pop" type="button" data-action="back">Back</button>
-    <section class="chat lounge" id="chat">
-      <h2>The Lounge <span class="muted" id="online">… here now</span></h2>
+  venuePage.innerHTML = `<div class="vp-wrap lounge-wrap"><button class="back-btn" type="button" data-action="back">← Back</button>
+    <section class="vp-card chat" id="chat">
+      <h1>The Lounge <span class="muted" id="online">… here now</span></h1>
       <p class="fine">One big table for everyone: plans, tips, "is it a dry day?" questions. Each place also has its own chat.</p>
-      <div class="rules"><b>House rules:</b> be nice. No phone numbers, live locations or sales pitches.</div>
+      <p class="fine">House rules: be nice. No phone numbers, live locations or sales pitches.</p>
       <div id="chat-status" class="action-status" role="status" aria-live="polite"></div>
-      <div class="msgs" id="msgs" aria-live="polite"></div><div id="warn"></div>
-      <div class="compose"><input id="msgin" maxlength="500" placeholder="Say hi to everyone" aria-label="Message"><button id="send" class="pop" type="button">Send</button></div>
-    </section>`;
-  fetch('/api/lounge').then((r) => r.json()).then((j) => {
-    if (state.activeVenueId === '0' && $('#online')) $('#online').textContent = `${j.online || 0} here now`;
-  }).catch(() => {});
+      <div class="msgs tall" id="msgs" aria-live="polite"></div><div id="warn"></div>
+      <div class="compose"><input id="msgin" maxlength="500" placeholder="Say hi to everyone" aria-label="Message"><button id="send" class="btn primary" type="button">Send</button></div>
+    </section></div>`;
+  fetch('/api/lounge').then((r) => r.json()).then((j) => { if (state.activeVenueId === '0' && $('#online')) $('#online').textContent = `${j.online || 0} here now`; }).catch(() => {});
   startChat({ id: 0 });
 }
 
-async function loadVenue(id) {
-  try {
-    const response = await fetch(`/api/venues/${encodeURIComponent(id)}`);
-    if (!response.ok) throw new Error(`Could not load venue: ${response.status}`);
-    const venue = await response.json();
-    if (state.activeVenueId !== id) return;
-    state.currentVenue = venue;
-    renderVenue(venue);
-  } catch (error) {
-    if (state.activeVenueId === id) venuePage.innerHTML = `<button class="venue-back pop" type="button" data-action="back">Back</button><p>Could not load this place. Try again.</p>`;
-    console.error(error);
-  }
-}
-
-venuePage.addEventListener('click', (e) => {
+venuePage.addEventListener('click', async (e) => {
   const action = e.target.closest('[data-action]')?.dataset.action;
-  if (action === 'back') backToHome();
-  if (action === 'chat') $('#chat')?.scrollIntoView({ behavior: 'smooth' });
-  if (e.target.closest('#stamp') && state.currentVenue) checkIn(state.currentVenue.id);
+  const v = state.currentVenue;
+  if (action === 'back') return backToDiscovery();
+  if (action === 'chat') return $('#chat')?.scrollIntoView({ behavior: 'smooth' });
+  if (action === 'fav' && v) {
+    const b = e.target.closest('[data-action]');
+    if (!state.venues.has(v.key) && !state.favorites.has(v.key)) state.venues.set(v.key, v);
+    toggleFav(v.key, null);
+    const on = state.favorites.has(v.key); b.textContent = on ? '♥ Saved' : '♡ Save'; b.setAttribute('aria-pressed', on);
+    return;
+  }
+  if (action === 'share' && v) {
+    const url = location.href;
+    try {
+      if (navigator.share) await navigator.share({ title: v.name, text: `${v.name} on Night Out India`, url });
+      else { await navigator.clipboard.writeText(url); e.target.textContent = '✓ Link copied'; }
+    } catch {}
+    return;
+  }
+  const near = e.target.closest('[data-near]');
+  if (near) {
+    const x = state.venues.get(near.dataset.near);
+    if (!x) return;
+    lastVisible = [...lastVisible.filter((y) => y.key !== near.dataset.near), { ...x, key: near.dataset.near, dist: distanceOf(x) }];
+    history.back();
+    setTimeout(() => openDetails(near.dataset.near), 60);
+    return;
+  }
+  if (e.target.closest('#stamp') && v) checkIn(v.id);
 });
 venuePage.addEventListener('submit', (e) => {
   if (e.target.id !== 'revform' || !state.currentVenue) return;
-  e.preventDefault();
-  postReview(state.currentVenue.id);
+  e.preventDefault(); postReview(state.currentVenue.id);
 });
 
-if (!location.hash) history.replaceState({ kvHomeRoute: true }, '', '#/');
-window.addEventListener('popstate', routeFromHash);
-window.addEventListener('hashchange', routeFromHash);
+// ---------- reviews, check-in, chat (same API and behaviour as before) ----------
+const auth = () => ({ 'Content-Type': 'application/json', Authorization: 'Bearer ' + (state.token || '') });
+function warn(msg) { const w = $('#warn'); if (w) w.innerHTML = msg ? `<div class="warn">${esc(msg)}</div>` : ''; }
+function setActionStatus(sel, message, isError = false) { const el = $(sel); if (!el) return; el.textContent = message; el.classList.toggle('error', isError); }
 
 async function loadReviews(id) {
   try {
-    const response = await fetch(`/api/venues/${encodeURIComponent(id)}/reviews`);
-    if (!response.ok) throw new Error('Could not load reviews. Try again.');
-    const j = await response.json();
+    const r = await fetch(`/api/venues/${encodeURIComponent(id)}/reviews`);
+    if (!r.ok) throw new Error('Could not load reviews. Try again.');
+    const j = await r.json();
     if (state.activeVenueId !== String(id)) return;
     $('#revs').innerHTML = j.reviews.length
-      ? j.reviews.map((r) => `<div class="rev"><b>${esc(r.name)}</b> · ${r.stars}/5<div>${esc(r.body || '')}</div></div>`).join('')
-      : '<div class="muted">Be the first to review this place.</div>';
-  } catch (error) {
-    if (state.activeVenueId === String(id)) setActionStatus('#review-status', error.message || 'Could not load reviews. Try again.', true);
-  }
+      ? j.reviews.map((x) => `<div class="rev"><b>${esc(x.name)}</b> <span class="stars">${'★'.repeat(x.stars)}</span><div>${esc(x.body || '')}</div></div>`).join('')
+      : '<p class="muted">No reviews yet. Be the first.</p>';
+  } catch (e) { if (state.activeVenueId === String(id)) setActionStatus('#review-status', e.message, true); }
 }
-const auth = () => ({ 'Content-Type': 'application/json', Authorization: 'Bearer ' + (state.token || '') });
-function warn(msg) { const w = $('#warn'); if (w) w.innerHTML = msg ? `<div class="warn">${esc(msg)}</div>` : ''; }
-function setActionStatus(selector, message, isError = false) {
-  const el = $(selector);
-  if (!el) return;
-  el.textContent = message;
-  el.classList.toggle('error', isError);
-}
-function requireSignIn(message) {
-  state.token = null;
-  state.name = null;
-  localStorage.removeItem('kv_token');
-  localStorage.removeItem('kv_name');
-  // Keep the boxes ticked: the person has already confirmed them, so they shouldn't tick again.
-  syncGate();
-  $('#gate-status').textContent = message;
-  gate.classList.remove('hide');
-}
-
 async function postReview(id) {
-  if (!state.token) {
-    requireSignIn('Confirm your age and privacy consent to post a review.');
-    return;
-  }
+  if (!state.token) return requireSignIn('Confirm your age and privacy consent to post a review.');
   const button = $('#revform button[type="submit"]');
-  button.disabled = true;
-  button.textContent = 'Posting…';
-  setActionStatus('#review-status', '');
+  button.disabled = true; button.textContent = 'Posting…'; setActionStatus('#review-status', '');
   try {
-    const r = await fetch(`/api/venues/${encodeURIComponent(id)}/reviews`, {
-      method: 'POST',
-      headers: auth(),
-      body: JSON.stringify({ stars: $('#stars').value, body: $('#revtext').value }),
-    });
+    const r = await fetch(`/api/venues/${encodeURIComponent(id)}/reviews`, { method: 'POST', headers: auth(), body: JSON.stringify({ stars: $('#stars').value, body: $('#revtext').value }) });
     const result = await r.json().catch(() => ({}));
-    if (r.status === 401 || result.error === 'SIGN_IN') {
-      requireSignIn('Your session expired. Confirm your age and privacy consent again to continue.');
-      return;
-    }
+    if (r.status === 401) return requireSignIn('Your session expired. Confirm your age and privacy consent again to continue.');
     if (!r.ok) {
-      const messages = {
-        BAD_STARS: 'Choose a rating from 1 to 5 stars.',
-        BLOCKED_CONTENT: 'That review contains content that is not allowed.',
-        PHONE_NUMBER: 'Phone numbers cannot be included in reviews.',
-        LOCATION_SHARING: 'Live locations cannot be included in reviews.',
-        PROMOTION: 'Promotional reviews are not allowed.',
-      };
+      const messages = { BAD_STARS: 'Choose 1 to 5 stars.', BLOCKED_CONTENT: 'That review contains content that is not allowed.', PHONE_NUMBER: 'Phone numbers cannot be included in reviews.', LOCATION_SHARING: 'Live locations cannot be included in reviews.', PROMOTION: 'Promotional reviews are not allowed.' };
       throw new Error(messages[result.error] || 'Could not post your review. Please try again.');
     }
-    $('#revtext').value = '';
-    setActionStatus('#review-status', 'Your review was posted.');
+    $('#revtext').value = ''; setActionStatus('#review-status', 'Your review was posted.');
     await loadReviews(id);
-  } catch (error) {
-    setActionStatus('#review-status', error.message || 'Could not post your review. Check your connection and try again.', true);
-  } finally {
-    button.disabled = false;
-    button.textContent = 'Add my review';
-  }
+  } catch (e) { setActionStatus('#review-status', e.message, true); } finally { button.disabled = false; button.textContent = 'Add my review'; }
 }
-
 function checkIn(id) {
   if (!state.token) return warn('Sign in first by ticking the age and privacy boxes.');
   if (!navigator.geolocation) return warn('Your browser cannot share location.');
@@ -812,14 +935,12 @@ function checkIn(id) {
       : ({ TOO_FAR: 'You need to be within about 200 m of the place.', POOR_ACCURACY: 'Your GPS is too fuzzy. Step outside and try again.', COOLDOWN: 'Already stamped recently. Come back later.' }[j.error] || 'Check-in failed.'));
   }, () => warn('We need your location for one second to verify the check-in. It is never stored.'), { enableHighAccuracy: true, timeout: 10000 });
 }
-
-// ---------- chat ----------
 function addMsg(m) {
   const box = $('#msgs'); if (!box) return;
   const d = document.createElement('div');
   d.className = 'msg' + (m.name === state.name ? ' me' : ''); d.dataset.id = m.id;
   const who = document.createElement('div'); who.className = 'who'; who.textContent = m.name;
-  if (m.visited) { const b = document.createElement('span'); b.className = 'badge'; b.textContent = 'Been here'; who.appendChild(b); }
+  if (m.visited) { const b = document.createElement('span'); b.className = 'badge-mini'; b.textContent = 'Been here'; who.appendChild(b); }
   if (m.name !== state.name) {
     const rp = document.createElement('button'); rp.className = 'rep'; rp.type = 'button'; rp.textContent = 'report';
     rp.onclick = async () => { await fetch(`/api/messages/${m.id}/report`, { method: 'POST', headers: auth() }); rp.textContent = 'reported'; rp.disabled = true; };
@@ -828,96 +949,57 @@ function addMsg(m) {
   const b = document.createElement('div'); b.className = 'b'; b.textContent = m.body;
   d.append(who, b); box.appendChild(d); box.scrollTop = box.scrollHeight;
 }
-
-// One chat engine for both rooms: a venue's own chat (v.id > 0) and the common lounge (v.id = 0).
-// Reconnects by itself after network drops, and pings every 30 s so idle sockets stay open on mobile.
-var CHAT_ERRORS = {
-  BLOCKED_CONTENT: 'That message is not allowed.', PHONE_NUMBER: 'Nice try. Phone numbers stay out of the chat.',
-  LOCATION_SHARING: 'Nice try. Live locations stay out of the chat.', PROMOTION: 'No sales pitches here.',
-  RATE_LIMIT: 'Slow down, traveller.', MUTED: 'You are muted for a while after reports.', SIGN_IN: 'Please sign in first.',
-  BAD_LENGTH: 'Keep it under 500 characters.'
+const CHAT_ERRORS = {
+  BLOCKED_CONTENT: 'That message is not allowed.', PHONE_NUMBER: 'Phone numbers stay out of the chat.',
+  LOCATION_SHARING: 'Live locations stay out of the chat.', PROMOTION: 'No sales pitches here.',
+  RATE_LIMIT: 'Slow down a little.', MUTED: 'You are muted for a while after reports.', SIGN_IN: 'Please sign in first.', BAD_LENGTH: 'Keep it under 500 characters.',
 };
-function isLounge(v) { return String(v.id) === '0'; }
-var chatTimers = { ping: null, retry: null };
-function stopChatTimers() {
-  clearInterval(chatTimers.ping); clearTimeout(chatTimers.retry);
-  chatTimers = { ping: null, retry: null };
-}
-
+let chatTimers = { ping: null, retry: null };
+function stopChatTimers() { clearInterval(chatTimers.ping); clearTimeout(chatTimers.retry); chatTimers = { ping: null, retry: null }; }
 async function startChat(v) {
   const room = String(v.id);
+  const lounge = room === '0';
   const stillHere = () => state.activeVenueId === room;
   const send = () => {
-    const input = $('#msgin');
-    const body = input.value.trim();
-    if (!body) return;
-    if (!state.token) {
-      requireSignIn('Confirm your age and privacy consent to join the chat.');
-      return;
-    }
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-      setActionStatus('#chat-status', 'Chat is reconnecting. Your message was not sent.', true);
-      return;
-    }
-    warn('');
-    state.ws.send(JSON.stringify({ t: 'msg', body }));
-    input.value = '';
+    const input = $('#msgin'); const body = input.value.trim(); if (!body) return;
+    if (!state.token) return requireSignIn('Confirm your age and privacy consent to join the chat.');
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return setActionStatus('#chat-status', 'Chat is reconnecting. Your message was not sent.', true);
+    warn(''); state.ws.send(JSON.stringify({ t: 'msg', body })); input.value = '';
   };
   $('#send').onclick = send;
-  $('#msgin').onkeydown = (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      send();
-    }
-  };
-
+  $('#msgin').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } };
   const seen = new Set();
   const showMsg = (m) => { if (seen.has(m.id)) return; seen.add(m.id); addMsg(m); };
   const loadHistory = async () => {
     try {
-      const response = await fetch(isLounge(v) ? '/api/lounge/messages' : `/api/venues/${encodeURIComponent(v.id)}/messages`);
-      if (!response.ok) throw new Error(`Could not load chat history (${response.status}).`);
-      const j = await response.json();
-      if (stillHere()) j.messages.forEach(showMsg);
-    } catch (error) {
-      if (stillHere()) setActionStatus('#chat-status', error.message || 'Could not load chat history.', true);
-    }
+      const r = await fetch(lounge ? '/api/lounge/messages' : `/api/venues/${encodeURIComponent(v.id)}/messages`);
+      if (!r.ok) throw new Error(`Could not load chat history (${r.status}).`);
+      const j = await r.json(); if (stillHere()) j.messages.forEach(showMsg);
+    } catch (e) { if (stillHere()) setActionStatus('#chat-status', e.message, true); }
   };
   await loadHistory();
   if (!stillHere()) return;
-  if (!state.token) {
-    setActionStatus('#chat-status', 'Confirm your age and privacy consent to join the chat.');
-    return;
-  }
+  if (!state.token) return setActionStatus('#chat-status', 'Confirm your age and privacy consent to join the chat.');
   try {
-    const session = await fetch('/api/session', { headers: auth() });
+    const s = await fetch('/api/session', { headers: auth() });
     if (!stillHere()) return;
-    if (session.status === 401) {
-      requireSignIn('Your session expired. Confirm your age and privacy consent again to continue.');
-      return;
-    }
-    if (!session.ok) throw new Error('Could not verify your session.');
-  } catch (error) {
-    if (stillHere()) setActionStatus('#chat-status', error.message || 'Could not verify your session. Check your connection and try again.', true);
-    return;
-  }
-
+    if (s.status === 401) return requireSignIn('Your session expired. Confirm your age and privacy consent again to continue.');
+    if (!s.ok) throw new Error('Could not verify your session.');
+  } catch (e) { if (stillHere()) setActionStatus('#chat-status', e.message, true); return; }
   let attempt = 0;
   const connect = () => {
     if (!stillHere() || !state.token) return;
     stopChatTimers();
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const where = isLounge(v) ? 'room=lounge' : `venue=${encodeURIComponent(v.id)}`;
-    const ws = new WebSocket(`${proto}://${location.host}/api/ws?${where}&token=${encodeURIComponent(state.token)}`);
+    const ws = new WebSocket(`${proto}://${location.host}/api/ws?${lounge ? 'room=lounge' : `venue=${encodeURIComponent(v.id)}`}&token=${encodeURIComponent(state.token)}`);
     state.ws = ws;
     setActionStatus('#chat-status', attempt ? 'Reconnecting…' : 'Connecting to the chat…');
     ws.onopen = () => {
       if (!stillHere() || state.ws !== ws) return;
-      const reconnected = attempt > 0;
-      attempt = 0;
+      const re = attempt > 0; attempt = 0;
       setActionStatus('#chat-status', 'Connected. Say hello!');
       chatTimers.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
-      if (reconnected) loadHistory(); // pick up anything said while we were away
+      if (re) loadHistory();
     };
     ws.onmessage = (e) => {
       if (!stillHere() || e.data === 'pong') return;
@@ -929,63 +1011,56 @@ async function startChat(v) {
     };
     ws.onclose = (e) => {
       if (!stillHere() || state.ws !== ws) return;
-      state.ws = null;
-      stopChatTimers();
-      if (e.code === 1008 || e.code === 4001) { requireSignIn('Confirm your age and privacy consent again to continue.'); return; }
-      // Back off: 1 s, 2 s, 4 s … up to 30 s. Stops when the person leaves the page.
+      state.ws = null; stopChatTimers();
+      if (e.code === 1008 || e.code === 4001) return requireSignIn('Confirm your age and privacy consent again to continue.');
       const wait = Math.min(30000, 1000 * 2 ** attempt++);
       setActionStatus('#chat-status', `Chat disconnected. Reconnecting in ${Math.round(wait / 1000)} s…`, true);
       chatTimers.retry = setTimeout(connect, wait);
     };
-    ws.onerror = () => { /* onclose follows and handles the retry */ };
+    ws.onerror = () => {};
   };
   connect();
 }
 
-if (mapReady) initMap().catch((err) => { console.error('Map failed', err); $('#map').innerHTML = '<p class="fine" style="padding:2em">The map could not load. The venue list still works.</p>'; });
-else $('#map').innerHTML = '<p class="fine" style="padding:2em">The map could not load. The venue list still works.</p>';
-searchVenues();
-// Community suggestions: a person adds a place at the map centre. It shows as "not yet checked".
+// ---------- add a place (community suggestions) ----------
+$('#s-type').innerHTML = REAL_CATEGORIES.map((c) => `<option value="${c.dbType}">${c.icon} ${esc(c.label)}</option>`).join('');
 const SUGGEST_ERRORS = {
-  SIGN_IN: 'Tick the age and privacy boxes first (refresh to see them).',
-  DUPLICATE: 'That place is already listed here.',
-  TOO_MANY: 'You have added enough places today. Try again tomorrow.',
-  OUTSIDE_KERALA: 'Move the map inside India first.',
-  BAD_NAME: 'Give the place a name of 2 to 80 characters.',
+  SIGN_IN: 'Tick the age and privacy boxes first.', DUPLICATE: 'That place is already listed here.',
+  TOO_MANY: 'You have added enough places today. Try again tomorrow.', OUTSIDE_KERALA: 'Move the map inside India first.',
+  BAD_NAME: 'Give the place a name of 2 to 80 characters.', BAD_TYPE: 'Pick a type.',
 };
-
-function openSuggest() {
-  if (!state.token) { $('#location-status').textContent = SUGGEST_ERRORS.SIGN_IN; return; }
-  if (!state.map) { $('#location-status').textContent = 'Adding a place needs the map. It is not available right now.'; return; }
+$('#add-place').onclick = () => {
+  if (!state.token) return requireSignIn('Confirm your age and privacy consent to add a place.');
+  if (!state.map) return status('Adding a place needs the map, which is not available right now.', { error: true });
   const c = state.map.getCenter();
   $('#suggest-form').reset();
-  $('#suggest-msg').textContent = `This place is added at the map centre (${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}). Move the map there first.`;
-  $('#suggest-dialog').showModal();
-  $('#s-name').focus();
-}
-
-async function submitSuggestion(event) {
-  event.preventDefault();
+  $('#suggest-msg').textContent = `The place is added at the centre of the map (${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}). Move the map there first.`;
+  $('#suggest-dialog').showModal(); $('#s-name').focus();
+};
+$('#suggest-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
   const c = state.map.getCenter();
-  const r = await fetch('/api/venues', {
-    method: 'POST',
-    headers: auth(),
-    body: JSON.stringify({ name: $('#s-name').value, type: $('#s-type').value, address: $('#s-address').value, lat: c.lat, lng: c.lng }),
-  });
+  const r = await fetch('/api/venues', { method: 'POST', headers: auth(), body: JSON.stringify({ name: $('#s-name').value, type: $('#s-type').value, address: $('#s-address').value, lat: c.lat, lng: c.lng }) });
   if (r.ok) {
-    $('#suggest-dialog').close();
-    $('#location-status').textContent = 'Thanks. Your place is listed and marked as not yet checked.';
-    searchVenues();
-    return;
+    $('#suggest-dialog').close(); status('Thanks. Your place is listed and marked as not yet checked.');
+    state.coverage = []; discover(); return;
   }
   const code = (await r.json().catch(() => ({}))).error;
+  if (code === 'SIGN_IN') { $('#suggest-dialog').close(); return requireSignIn('Your session expired. Confirm again to add a place.'); }
   $('#suggest-msg').textContent = SUGGEST_ERRORS[code] || 'Could not add that place. Check the name and try again.';
-}
+});
+$('#suggest-cancel').onclick = () => $('#suggest-dialog').close();
 
-$('#suggest-open').addEventListener('click', openSuggest);
-$('#suggest-form').addEventListener('submit', submitSuggestion);
-$('#suggest-cancel').addEventListener('click', () => $('#suggest-dialog').close());
-
-requestLocation();
-routeFromHash();
+// ---------- start ----------
+if (!location.hash) history.replaceState({}, '', '#/');
+renderChips();
+setPanel(state.panelOpen);
+initMap().catch((e) => { console.error('Map failed', e); status('The map could not load. Check your connection and reload.', { error: true, sticky: true }); });
+// Ask for location only if the person already allowed it, or on first visit with nothing chosen yet.
+(async () => {
+  let perm = 'prompt';
+  try { perm = (await navigator.permissions?.query({ name: 'geolocation' }))?.state || 'prompt'; } catch {}
+  if (perm === 'granted' || (perm === 'prompt' && !state.view)) requestLocation();
+  else onLocationError({ code: 1 }, false);
 })();
+routeFromHash();
