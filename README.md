@@ -2,7 +2,7 @@
 
 ## Setup after deploy
 
-In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set `SITE_SECRET` and `OLA_MAPS_KEY` as secrets.
+In **Workers & Pages → kerala-venues → Settings → Variables and Secrets**, set `OLA_MAPS_KEY` as a secret (`SITE_SECRET` is optional: without it the Worker makes its own session secret once and keeps it in D1).
 `OLA_MAPS_KEY` is an Ola Maps browser key from Krutrim Cloud; restrict it there to this site's domain. Without it the map is hidden and the list and chat still work. Then run the database migration once:
 
 ```bash
@@ -83,6 +83,8 @@ Pushing to `main` then runs tests, applies migrations and deploys. `SITE_SECRET`
 
 - **Chat:** each venue has its own room; the Lounge (room 0) is shared by everyone. Browsers ping every 30 s (answered by the
   runtime without waking the room) and reconnect on their own after a drop, with a back-off up to 30 s.
+- **Places from Ola Maps:** the list adds nearby places from Ola Maps Text Search (marked "From Ola Maps"). Opening one saves it
+  to D1 (`source = 'ola'`, keyed by Ola place id) so it gets a page, chat and reviews.
 - **Ola Maps:** free monthly allowance on prepaid credits, so it cannot bill a card. Each page view loads the style and tiles once.
 
 - **Rate limits:** the chat rate limit is per room in memory, so it resets if a room sleeps. For a hard limit on API calls, add a

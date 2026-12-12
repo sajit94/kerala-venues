@@ -29,9 +29,23 @@ async function presenceOf(env, venueId) {
   }
 }
 
+// Signing secret for guest sessions. Uses the SITE_SECRET secret when it is set; otherwise the Worker makes a
+// random one once and keeps it in D1, so sign-in, chat and "Add a place" work without any manual setup.
+let cachedSecret = null;
+async function siteSecret(env) {
+  if (env.SITE_SECRET) return env.SITE_SECRET;
+  if (cachedSecret) return cachedSecret;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)').run();
+  const fresh = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+  await env.DB.prepare("INSERT OR IGNORE INTO app_secrets (name, value) VALUES ('session', ?)").bind(fresh).run();
+  const row = await env.DB.prepare("SELECT value FROM app_secrets WHERE name = 'session'").first();
+  cachedSecret = row.value;
+  return cachedSecret;
+}
+
 async function currentUser(request, env) {
   const h = request.headers.get('Authorization') || '';
-  return readToken(h.replace(/^Bearer /, ''), env.SITE_SECRET);
+  return readToken(h.replace(/^Bearer /, ''), await siteSecret(env));
 }
 
 export default {
@@ -53,7 +67,7 @@ async function route(request, env) {
 
   if (a === 'health' && m === 'GET') {
     const r = await env.DB.prepare('SELECT COUNT(*) AS c FROM venues').first();
-    return json({ ok: true, venues: r.c, sessions: Boolean(env.SITE_SECRET) });
+    return json({ ok: true, venues: r.c, sessions: Boolean(await siteSecret(env)), map: Boolean(env.OLA_MAPS_KEY) });
   }
   if (a === 'session' && m === 'GET') {
     const u = await currentUser(request, env);
@@ -67,6 +81,7 @@ async function route(request, env) {
 
   if (a === 'venues' && !b && m === 'GET') return listVenues(env, url);
   if (a === 'venues' && !b && m === 'POST') return suggestVenue(request, env);
+  if (a === 'venues' && b === 'from-map' && m === 'POST') return saveMapPlace(request, env);
   if (a === 'venues' && b && !c && m === 'GET') return getVenue(env, b);
   if (a === 'venues' && c === 'reviews' && m === 'GET') return listReviews(env, b);
   if (a === 'venues' && c === 'reviews' && m === 'POST') return postReview(request, env, b);
@@ -143,6 +158,31 @@ async function suggestVenue(request, env) {
       VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'user', 0, ?, datetime('now')) RETURNING id`)
     .bind(`user:${crypto.randomUUID()}`, name, type, lat, lng, address, serves, u.id).first();
   return json({ ok: true, id: row.id }, 201);
+}
+
+// A place found on Ola Maps (not yet in our list) is saved the first time someone opens it, so it gets its own
+// page, chat and reviews. Same place = same Ola place id, so it is only ever saved once.
+async function saveMapPlace(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const placeId = String(body.placeId || '').trim();
+  const name = String(body.name || '').trim();
+  const type = String(body.type || '');
+  const address = String(body.address || '').trim().slice(0, 200) || null;
+  const lat = parseCoordinate(String(body.lat ?? ''), 8.0, 12.9);
+  const lng = parseCoordinate(String(body.lng ?? ''), 74.8, 77.7);
+  if (!/^[\w:.-]{3,120}$/.test(placeId)) return fail('BAD_PLACE', 400);
+  if (name.length < 2 || name.length > 100) return fail('BAD_NAME', 400);
+  if (!VENUE_TYPES.includes(type)) return fail('BAD_TYPE', 400);
+  if (lat === null || lng === null) return fail('OUTSIDE_KERALA', 400);
+  const key = `ola:${placeId}`;
+  const existing = await env.DB.prepare('SELECT id FROM venues WHERE osm_id = ?').bind(key).first();
+  if (existing) return json({ id: existing.id });
+  const serves = ['BEVCO', 'PREMIUM_BEVCO', 'PRIVATE_SHOP'].includes(type) ? 'TAKEAWAY' : type === 'CAFE' ? 'UNKNOWN' : 'YES';
+  const row = await env.DB.prepare(`INSERT INTO venues (osm_id, name, type, lat, lng, address, serves_alcohol, amenities, source, verified, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'ola', 0, datetime('now'))
+      ON CONFLICT(osm_id) DO UPDATE SET name = excluded.name RETURNING id`)
+    .bind(key, name, type, lat, lng, address, serves).first();
+  return json({ id: row.id }, 201);
 }
 
 // Turn the JSON text columns into arrays, and never send broken JSON to the browser.
@@ -235,17 +275,14 @@ async function listMessages(env, idStr) {
 async function createGuest(request, env) {
   const { ageConfirmed, consent } = await request.json().catch(() => ({}));
   if (!ageConfirmed || !consent) return fail('AGE_OR_CONSENT_REQUIRED', 400);
-  if (!env.SITE_SECRET) {
-    console.error('SITE_SECRET is not set: guest sessions are unavailable');
-    return fail('SESSION_UNAVAILABLE', 503);
-  }
+  const secret = await siteSecret(env);
   for (let i = 0; i < 5; i++) {
     const n = 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000);
     const name = `Traveler_${n}`;
     try {
       const r = await env.DB.prepare('INSERT INTO users (name) VALUES (?)').bind(name).run();
       const user = { id: r.meta.last_row_id, name };
-      return json({ token: await makeToken(user, env.SITE_SECRET), name });
+      return json({ token: await makeToken(user, secret), name });
     } catch {
       /* name collision, try another */
     }
@@ -278,7 +315,7 @@ async function reportMessage(request, env, idStr) {
 
 async function connectChat(request, env, url) {
   if (request.headers.get('Upgrade') !== 'websocket') return fail('UPGRADE_REQUIRED', 426);
-  const u = await readToken(url.searchParams.get('token'), env.SITE_SECRET);
+  const u = await readToken(url.searchParams.get('token'), await siteSecret(env));
   if (!u) return fail('SIGN_IN', 401);
   const lounge = url.searchParams.get('room') === 'lounge';
   const venueId = lounge ? LOUNGE_ID : Number(url.searchParams.get('venue'));

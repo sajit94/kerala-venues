@@ -119,9 +119,12 @@ const olaRequest = (key) => (url, kind) => {
   }
 };
 
+// Map settings from the Worker (the Ola key). Fetched once; the map and the Ola place search both wait for it.
+const configReady = fetch('/api/config').then((r) => r.json()).then((j) => { state.olaKey = j.olaKey || null; return j; })
+  .catch(() => ({ olaKey: null }));
+
 async function initMap() {
-  let key = null;
-  try { key = (await (await fetch('/api/config')).json()).olaKey; } catch { /* handled below */ }
+  const key = (await configReady).olaKey;
   if (!key) {
     $('#map').innerHTML = '<p class="fine" style="padding:2em">The map is switched off until the Ola Maps key is added. The venue list still works.</p>';
     return;
@@ -137,6 +140,17 @@ async function initMap() {
     maxBounds: [[73.5, 7.0], [78.5, 13.8]]
   });
   state.map.addControl(new maplibregl.NavigationControl(), 'top-right');
+  // If Ola refuses the key (wrong key, or this site's address isn't on the key's allowed list), say so on the map.
+  state.map.on('error', (e) => {
+    const status = e?.error?.status;
+    if (state.mapLoaded || !(status === 401 || status === 403)) return;
+    $('#map-msg')?.remove();
+    const msg = document.createElement('p');
+    msg.id = 'map-msg'; msg.className = 'fine map-msg';
+    msg.textContent = `Ola Maps refused the key (error ${status}). Check the key and add ${location.host} to its allowed domains in Krutrim Cloud.`;
+    $('#map').append(msg);
+    console.error('Ola Maps error', e.error);
+  });
   state.map.on('load', () => {
     state.map.addSource('search-radius', {
       type: 'geojson',
@@ -285,6 +299,7 @@ function hoursSummary(venue) {
 function cardDetails(venue) {
   const facts = [];
   if (venue.source === 'user' && !venue.verified) facts.push('<span class="fact">Added by a user, not yet checked</span>');
+  if (String(venue.source).startsWith('ola')) facts.push('<span class="fact">From Ola Maps</span>');
   const rating = ratingLabel(venue);
   if (rating) facts.push(`<span class="fact fact-rating">${esc(rating)}</span>`);
   const hours = hoursSummary(venue);
@@ -334,10 +349,94 @@ async function searchVenues() {
     state.listLimit = 50;
     renderList();
     updateMap();
+    addMapPlaces(searchId);
   } catch (error) {
     if (searchId === state.searchId) $('#count').textContent = 'Could not load places. Try again in a moment.';
     console.error(error);
   }
+}
+
+// ---------- places from Ola Maps ----------
+// Adds places Ola Maps knows about that are not in our list yet. Each search is a few Ola Text Search calls
+// (free allowance), only when the map key is set. Opening one saves it, so it gets a page and a chat.
+const OLA_QUERIES = {
+  all: [['bar', 'BAR'], ['toddy shop', 'TODDY_SHOP'], ['bevco beverages outlet', 'BEVCO'], ['cafe', 'CAFE']],
+  bevco: [['bevco beverages outlet', 'BEVCO']],
+  bars: [['bar', 'BAR'], ['pub', 'PUB']],
+  toddy: [['toddy shop', 'TODDY_SHOP']],
+  cafes: [['cafe', 'CAFE']],
+  restaurants: [['restaurant and bar', 'RESTAURANT']],
+  shops: [['wine shop', 'PRIVATE_SHOP'], ['beer parlour', 'PRIVATE_SHOP']]
+};
+
+function olaPoint(p) {
+  const l = p.geometry?.location ?? p.location ?? null;
+  return l && Number.isFinite(+l.lat) && Number.isFinite(+l.lng) ? { lat: +l.lat, lng: +l.lng } : null;
+}
+
+async function olaTextSearch(input, type) {
+  const c = state.centre;
+  const params = new URLSearchParams({
+    input, location: `${c.lat},${c.lng}`, radius: String(Math.min(state.radiusKm, 50) * 1000), size: '20', api_key: state.olaKey
+  });
+  const r = await fetch(`https://api.olamaps.io/places/v1/textsearch?${params}`);
+  if (!r.ok) throw new Error(`Ola search ${r.status}`);
+  const j = await r.json();
+  return (j.predictions ?? j.results ?? []).map((p) => {
+    const pt = olaPoint(p);
+    const name = p.name ?? p.structured_formatting?.main_text ?? p.description?.split(',')[0];
+    if (!pt || !name || !isInKerala(pt.lat, pt.lng) || !(p.place_id || p.reference)) return null;
+    return {
+      id: `ola:${p.place_id || p.reference}`, placeId: String(p.place_id || p.reference), source: 'ola', name, type,
+      lat: pt.lat, lng: pt.lng, address: p.formatted_address ?? p.vicinity ?? p.description ?? '', amenities: [],
+      g_rating: p.rating ?? null
+    };
+  }).filter(Boolean);
+}
+
+async function addMapPlaces(searchId) {
+  await configReady;
+  if (!state.olaKey || searchId !== state.searchId) return;
+  const queries = state.q ? [[state.q, (OLA_QUERIES[state.category] || OLA_QUERIES.all)[0][1]]] : (OLA_QUERIES[state.category] || []);
+  if (!queries.length) return;
+  const results = await Promise.allSettled(queries.map(([q, type]) => olaTextSearch(q, type)));
+  if (searchId !== state.searchId) return;
+  const failed = results.filter((r) => r.status === 'rejected');
+  if (failed.length) console.warn('Ola place search failed', failed.map((r) => r.reason?.message));
+  const near = (a, b, metres) => Math.abs(a.lat - b.lat) < metres / 111000 && Math.abs(a.lng - b.lng) < metres / 105000;
+  const same = (a, b) => a.name.toLowerCase().split(' ')[0] === String(b.name).toLowerCase().split(' ')[0];
+  const known = state.venues.filter(hasCoordinates).map((v) => ({ ...v, lat: Number(v.lat), lng: Number(v.lng) }));
+  const seen = new Set(state.venues.map((v) => String(v.id)));
+  const added = [];
+  for (const r of results) {
+    if (r.status !== 'fulfilled') continue;
+    for (const p of r.value) {
+      if (seen.has(p.id) || seen.has(`ola:${p.placeId}`)) continue;
+      if (known.some((v) => near(v, p, 40) || (near(v, p, 300) && same(p, v)))) continue;
+      const d = distanceFromCentre(p);
+      if (d === null || d > state.radiusKm) continue;
+      p.distance_km = Number(d.toFixed(1));
+      seen.add(p.id); added.push(p);
+    }
+  }
+  if (!added.length) return;
+  state.venues = [...state.venues, ...added].sort((a, b) => (a.distance_km ?? 1e9) - (b.distance_km ?? 1e9));
+  renderList();
+  updateMap();
+}
+
+// An Ola place gets saved the first time it is opened, then it behaves like any other venue.
+async function saveOlaPlace(venue) {
+  const r = await fetch('/api/venues/from-map', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ placeId: venue.placeId, name: venue.name, type: venue.type, address: venue.address, lat: venue.lat, lng: venue.lng })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.id) throw new Error(j.error || `Could not open this place (${r.status})`);
+  state.markers.get(String(venue.id))?.remove();
+  state.markers.delete(String(venue.id));
+  venue.id = j.id; venue.source = 'ola-saved';
+  return j.id;
 }
 
 function setDefaultLocation() {
@@ -368,8 +467,17 @@ function requestLocation() {
   }, setDefaultLocation, { enableHighAccuracy: false, timeout: 10000, maximumAge: 0 });
 }
 
-function navigateToVenue(id) {
+async function navigateToVenue(id) {
   const venue = state.venues.find((item) => String(item.id) === String(id));
+  if (venue && String(venue.id).startsWith('ola:')) {
+    try {
+      id = await saveOlaPlace(venue);
+      renderList(); updateMap();
+    } catch (error) {
+      $('#count').textContent = error.message;
+      return;
+    }
+  }
   if (venue && hasCoordinates(venue) && state.map) {
     state.map.flyTo({ center: [Number(venue.lng), Number(venue.lat)], zoom: 15 });
   }
