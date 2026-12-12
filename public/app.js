@@ -110,9 +110,11 @@ function circleCoordinates(centre, radiusKm) {
 // it adds api_key to every Ola request except images).
 const OLA_STYLE = 'https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/style.json';
 const olaRequest = (key) => (url, kind) => {
+  // Same rule as Ola's own SDK: every map request except images carries the key. Ola serves the style, tiles,
+  // fonts and sprites from more than one address, so matching only api.olamaps.io left parts of the map blank.
   try {
-    const u = new URL(url);
-    if (u.hostname === 'api.olamaps.io' && kind !== 'Image' && !u.searchParams.has('api_key')) u.searchParams.set('api_key', key);
+    const u = new URL(url, location.href);
+    if (u.origin !== location.origin && kind !== 'Image' && !u.searchParams.has('api_key')) u.searchParams.set('api_key', key);
     return { url: u.toString() };
   } catch {
     return { url };
@@ -153,7 +155,19 @@ async function initMap() {
     const status = e?.error?.status;
     lastMapError = `${status ? `Error ${status}` : 'Error'}: ${e?.error?.message || 'unknown'}`.slice(0, 200);
     console.error('Map error', e?.error);
-    if (state.mapLoaded || !(status === 401 || status === 403)) return;
+    // After the map is up, a failing piece (tiles, fonts, icons) leaves part of it blank: name what failed, once.
+    if (state.mapLoaded) {
+      if ($('#map-msg') || !e?.error?.url) return;
+      let where = '';
+      try { const u = new URL(e.error.url); where = `${u.hostname}${u.pathname.split('/').slice(0, 4).join('/')}`; } catch {}
+      const msg = document.createElement('p');
+      msg.id = 'map-msg'; msg.className = 'fine map-msg';
+      msg.textContent = `Part of the map didn't load (${status || 'network error'} from ${where}). Tell the site owner this message.`;
+      msg.onclick = () => msg.remove();
+      $('#map').append(msg);
+      return;
+    }
+    if (!(status === 401 || status === 403)) return;
     $('#map-msg')?.remove();
     const msg = document.createElement('p');
     msg.id = 'map-msg'; msg.className = 'fine map-msg';
