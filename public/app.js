@@ -1084,3 +1084,11 @@ initMap().catch((e) => { console.error('Map failed', e); status('The map could n
   else onLocationError({ code: 1 }, false);
 })();
 routeFromHash();
+// Count which shared link brought this visit (?ref=whatsapp etc.), once per browser session. No personal data.
+try {
+  const ref = new URLSearchParams(location.search).get('ref');
+  if (ref && !sessionStorage.getItem('nv_ref_sent')) {
+    sessionStorage.setItem('nv_ref_sent', '1');
+    fetch('/api/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ref }) }).catch(() => {});
+  }
+} catch {}

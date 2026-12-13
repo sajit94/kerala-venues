@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Sitemap: https://kerala-venues.sajith-sajith44.workers.dev/sitemap.xml
